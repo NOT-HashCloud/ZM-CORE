@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZM Core</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div id="bg-photo"></div>
+  <div id="bg-scrim"></div>
+
+  <!-- FIX #150/#224: no inline handlers; single Hide-to-Tray button lives in topbar-win-btns. -->
+  <header class="topbar" id="topbar">
+    <div class="topbar-drag-zone" id="topbar-drag-zone" title="Drag to move, double-click to maximize"></div>
+    <div class="win-btns" id="topbar-win-btns">
+      <button type="button" class="win-ctrl-btn" id="btn-win-tray" data-shell="win" data-arg="tray" title="Hide to system tray (Alt+Shift+Z)">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/><line x1="5" y1="19" x2="19" y2="19"/></svg>
+      </button>
+      <button type="button" class="win-ctrl-btn" id="btn-win-min" data-shell="win" data-arg="min" title="Minimize">
+        <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+      <button type="button" class="win-ctrl-btn" id="btn-win-max" data-shell="win" data-arg="max" title="Maximize or restore">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="1.5"/></svg>
+      </button>
+      <button type="button" class="win-ctrl-btn win-close" id="btn-win-close" data-shell="win" data-arg="close" title="Close">
+        <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="app">
+    <div class="workspace">
+      <aside class="sidebar" id="sidebar">
+        <div class="rail-head">
+          <div class="rail-brand-row">
+            <span class="brand-pill" id="ui-badge">ZM CORE</span>
+          </div>
+          <button type="button" class="search-pill" data-shell="quickJump" title="Quick jump (Ctrl+K)">
+            <span class="rail-search-left">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span class="search-label-wrap">Quick jump</span>
+            </span>
+            <span class="kbd search-label-wrap">Ctrl K</span>
+          </button>
+        </div>
+
+        <div id="nav-tabs-box" style="display:flex;flex-direction:column;gap:3px;width:100%;">
+          <button type="button" class="nav-btn active" data-page="home" title="Home (Alt+1)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V9.5z"/></svg>
+            <span class="nav-text">Home</span>
+          </button>
+          <button type="button" class="nav-btn" data-page="games" title="My Games (Alt+2)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/><rect x="2" y="6" width="20" height="12" rx="4"/></svg>
+            <span class="nav-text">My Games</span>
+          </button>
+          <button type="button" class="nav-btn" data-page="web" title="Websites (Alt+3)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><line x1="3.6" y1="9" x2="20.4" y2="9"/><line x1="3.6" y1="15" x2="20.4" y2="15"/><path d="M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18"/></svg>
+            <span class="nav-text">Websites</span>
+          </button>
+          <button type="button" class="nav-btn" data-page="ping" title="Ping Tester (Alt+4)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span class="nav-text">Ping Tester</span>
+          </button>
+          <button type="button" class="nav-btn" data-page="perf" title="Performance, HUD and Clips (Alt+5)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            <span class="nav-text">Perf &amp; Clips</span>
+          </button>
+          <button type="button" class="nav-btn" data-page="offline" title="Offline Games (Alt+6)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span class="nav-text">Offline Games</span>
+          </button>
+          <button type="button" class="nav-btn" data-page="customize" title="Customize (Alt+7)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>
+            <span class="nav-text">Customize</span>
+          </button>
+        </div>
+
+        <div class="nav-sec-label">Pinned Sites</div>
+        <div id="rail-pins" style="display:flex;flex-direction:column;gap:2px;width:100%;"></div>
+
+        <div class="nav-spacer"></div>
+        <button type="button" class="nav-btn" data-shell="rail" title="Make the sidebar wider or narrower">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+          <span class="nav-text">Slim Sidebar</span>
+        </button>
+      </aside>
+
+      <main class="stage">
+        <section class="page active" id="page-home">
+          <div id="hero-banner">
+            <div style="position:relative;z-index:1;">
+              <div style="font-size:16px;font-weight:700;" id="banner-greeting" dir="auto"></div>
+            </div>
+          </div>
+
+          <div class="card" id="home-welcome" style="padding:10px 12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="font-weight:700;font-size:15px;" id="home-greeting" dir="auto"></span>
+              <span class="clock-pill" id="live-clock-txt">--:--</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" id="btn-mini-win" data-shell="mini">Side Panel</button>
+              <button type="button" class="btn btn-sm" id="btn-pin-top" data-shell="pin">Keep on Top</button>
+              <button type="button" class="btn btn-sm" data-shell="go" data-arg="ping">Test Ping</button>
+              <button type="button" class="btn btn-sm" data-shell="go" data-arg="perf">Perf &amp; Clips</button>
+              <button type="button" class="btn btn-sm" data-hb="open">Edit Home</button>
+              <button type="button" class="btn btn-accent btn-sm" data-shell="go" data-arg="customize">Customize</button>
+            </div>
+          </div>
+
+          <div id="home-release-alerts" style="display:none;"></div>
+          <div id="home-launchers-mount" style="display:none;"></div>
+          <div id="home-games-mount" style="display:none;"></div>
+          <div id="home-sites-mount" style="display:none;"></div>
+
+          <div class="grid-2" id="home-widgets-row">
+            <div class="card" id="widget-notes">
+              <div class="sec-head">
+                <span class="sec-title">Notes</span>
+                <span class="sec-sub">Saved as you type</span>
+              </div>
+              <textarea class="txt" id="home-notes" dir="auto" style="width:100%;" placeholder="TFT comps, builds, reminders..."></textarea>
+            </div>
+            <div class="card" id="widget-gacha">
+              <div class="sec-head">
+                <span class="sec-title">Gacha Pity Counter</span>
+                <div style="display:flex;gap:4px;">
+                  <input type="text" class="inp" id="new-banner-inp" dir="auto" placeholder="New banner" style="width:110px;height:24px;padding:0 7px;font-size:11px;" />
+                  <button type="button" class="btn btn-sm" data-shell="addPity">+ Add</button>
+                </div>
+              </div>
+              <div id="home-gacha-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="page-games"></section>
+        <section class="page" id="page-web"></section>
+        <section class="page" id="page-ping"></section>
+        <section class="page" id="page-perf"></section>
+        <section class="page" id="page-offline"></section>
+        <section class="page" id="page-customize"></section>
+      </main>
+    </div>
+
+    <footer class="footbar">
+      <span id="status-txt" dir="auto">Ready</span>
+      <span id="engine-txt">Alt+1..7 Tabs &middot; Ctrl+K Quick Jump</span>
+    </footer>
+  </div>
+
+  <div id="modals-mount"></div>
+  <div class="modal-bg" id="cmd-modal">
+    <div class="modal-box" style="padding:10px;">
+      <input type="text" class="inp" id="cmd-search-inp" dir="auto" placeholder="Jump to a tab, game or website" style="width:100%;margin-bottom:8px;" />
+      <div id="cmd-list" style="display:flex;flex-direction:column;gap:3px;max-height:300px;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <script src="js/fresh_boot.js"></script>
+  <script src="js/bridge.js"></script>
+  <script src="js/state.js"></script>
+  <script src="js/shell.js"></script>
+  <script src="js/actions.js"></script>
+  <script src="js/games.js"></script>
+  <script src="js/websites.js"></script>
+  <script src="js/ping.js"></script>
+  <script src="js/offline.js"></script>
+  <script src="js/autoadd_sync.js"></script>
+  <script src="js/perf_clips.js"></script>
+  <script src="js/hud_studio.js"></script>
+  <script src="js/customize_vault.js"></script>
+  <script src="js/oem_pizza.js"></script><script src="js/repack_watch.js"></script><script src="js/guide_ai.js"></script><script src="js/game_watcher.js"></script><script src="js/home_customizer.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+@echo off
+cd /d "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Stop-Process -Name ZM-Core,zm-core -Force -EA SilentlyContinue; Start-Sleep -Milliseconds 300; if(Test-Path $env:USERPROFILE\.cargo\bin){$env:Path=\"$env:USERPROFILE\.cargo\bin;\"+$env:Path}; (Get-Item src-tauri\src\main.rs).LastWriteTime=Get-Date; Push-Location src-tauri; cargo build --release; $e=$LASTEXITCODE; Pop-Location; if($e -ne 0){ Write-Host 'Compile blocked! Pause Kaspersky 15m and re-run.' -ForegroundColor Yellow; Remove-Item src-tauri\target\release\build -Recurse -Force -EA SilentlyContinue; exit $e }; Copy-Item src-tauri\target\release\zm-core.exe ZM-Core.exe -Force; Write-Host ('SUCCESS: ZM-Core.exe ('+[Math]::Round((Get-Item ZM-Core.exe).Length/1MB,2)+' MB)') -ForegroundColor Green"
+pause

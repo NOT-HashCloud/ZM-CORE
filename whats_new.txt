@@ -1,0 +1,64 @@
+ZM CORE 3.5.4 - WHAT'S NEW
+
+Your games, clips, themes and settings are kept.
+
+NEW IN 3.5.4
+- The folder with your settings has a new name. Everything moves by itself on the first start.
+
+NEW IN 3.5.3
+- Websites: a stronger ad shield with weekly lists, a counter, and an off switch for each site.
+- Websites: a hidden site goes to sleep after a minute and wakes without a reload.
+
+NEW IN 3.5.2
+- Home builder: move, resize or hide the blocks on Home. Click Edit Home to start.
+
+NEW IN 3.5.1
+- Story games keep their Finished mark. Online games no longer show the button.
+- Home: a 7-day chart and an optional break reminder.
+- Fonts: choose an installed font from a list, or load a font file without a restart.
+- Wallpapers: animated previews, a smoother loop, and a button to free disk space.
+- Custom icon: also changes the large icon used by Alt+Tab tools.
+- Support report: one button in Customize > App Icon & System.
+- ASUS TUF: do the Fan Mode Check once and ZM Core follows Armoury Crate.
+- Riot games: the Riot Client no longer counts as the game.
+- Custom icon: works with smooth and stays after an update.
+- Optional exact CPU sensors, offered as a checkbox in this installer.
+- HUD: Game FPS no longer jumps to Desktop FPS, and never shows more than your screen can.
+- HUD: CPU load matches Task Manager, and the NVIDIA style shows CPU temperature.
+
+NEW IN 3.5.0
+- HUD: real game FPS when a game is in front.
+- Lenovo: CPU and GPU temperature without HWiNFO.
+- Riot games: the real game is tracked instead of the Riot Client.
+- Websites: line up correctly when the page zoom changes.
+
+NEW IN 3.4.3
+- ASUS ProArt, VivoBook and ZenBook: the same mode names as MyASUS and Creator Hub, plus Full Speed.
+- ASUS: the power mode updates by itself when another app changes it.
+
+NEW IN 3.4.2
+- The Happy Pizza tab is gone.
+- The new layouts and your own font stay on after a restart.
+
+NEW IN 3.4.1
+- Settings and logs are saved in the same place however ZM Core is opened.
+- ASUS: shows the real fan mode on more laptops, and tells you when a switch is not confirmed.
+
+NEW IN 3.4.0
+- Ping: EUW, EUNE and MENA for League and TFT, a separate list for VALORANT, and a Find Best button.
+- Clips: saved in Videos\ZM Core Clips, with one folder per game.
+- Home: today's screen time and your most played games.
+- Customize: 3 new layouts, a cleaner top bar, working text scale and your own font.
+- Wallpapers: more sources, choose a size up to 8K, preview and Load More.
+- Games: info from GOG and Wikipedia next to Steam.
+- Websites: ad blocker and Lite Mode, in Customize > App Icon & System. Both are off until you turn them on.
+
+FROM 3.3.1 TO 3.3.3
+- ASUS fan modes: the app checks that the laptop really switched, and works on battery.
+- Sensors: fixed readings with HWiNFO 7.33 and newer.
+- Guide AI: better game matching, remembers earlier chats, fewer made-up names.
+- Clips: the storage limit can no longer delete personal videos.
+- Goal and boss clips: fewer missed and false recordings.
+- Game Watcher: works with a DualSense and pauses when the game is in the background.
+- Customize: undo, readability check and theme codes to share.
+- Security: AI keys are hidden from other programs, and the fan helper has fewer permissions.

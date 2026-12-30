@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title></title>
+<style>
+:root { --lamp: #3b82f6; }
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: rgba(0, 0, 0, 0) !important;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+}
+/* FIX #53/#134: the card stays invisible until it knows which mode to show */
+#osd-card {
+  display: flex; align-items: center; gap: 14px;
+  max-width: 100%;
+  padding: 13px 22px;
+  border-radius: 16px;
+  background: rgba(10, 13, 20, 0.93);
+  border: 1.5px solid var(--lamp);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+#osd-card.show { opacity: 1; transform: translateY(0); }
+.lamp-ring {
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 2.5px solid var(--lamp);
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.lamp-core { width: 12px; height: 12px; border-radius: 50%; background: var(--lamp); }
+.osd-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.osd-sw, .osd-mode, .osd-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.osd-sw { font-size: 10.5px; font-weight: 600; color: #94a3b8; }
+.osd-mode { font-size: 18px; font-weight: 800; color: #f8fafc; line-height: 1.15; }
+.osd-sub { font-size: 10.5px; font-weight: 600; color: var(--lamp); }
+</style>
+</head>
+<body>
+<div id="osd-card">
+  <div class="lamp-ring"><div class="lamp-core"></div></div>
+  <div class="osd-meta">
+    <div class="osd-sw" id="o-sw"></div>
+    <div class="osd-mode" id="o-mode"></div>
+    <div class="osd-sub" id="o-sub"></div>
+  </div>
+</div>
+<script src="js/mode_osd.js"></script>
+</body>
+</html>

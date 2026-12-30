@@ -1,0 +1,48 @@
+{
+  "build": {
+    "beforeBuildCommand": "",
+    "beforeDevCommand": "",
+    "devPath": "../ui",
+    "distDir": "../ui",
+    "withGlobalTauri": true
+  },
+  "package": {
+    "productName": "ZM Core",
+    "version": "3.5.4"
+  },
+  "tauri": {
+    "allowlist": {
+      "all": false,
+      "globalShortcut": { "all": true },
+      "shell": { "open": "^https?://" },
+      "window": { "all": true }
+    },
+    "systemTray": {
+      "iconPath": "icons/icon.ico",
+      "iconAsTemplate": false
+    },
+    "bundle": {
+      "active": true,
+      "identifier": "com.zmcore.companion",
+      "icon": ["icons/icon.ico", "icons/icon.png"]
+    },
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; font-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'",
+      "dangerousDisableAssetCspModification": ["style-src"]
+    },
+    "windows": [
+      {
+        "label": "main",
+        "title": "ZM Core",
+        "url": "index.html",
+        "width": 1080,
+        "height": 700,
+        "minWidth": 420,
+        "minHeight": 520,
+        "decorations": false,
+        "resizable": true,
+        "center": true
+      }
+    ]
+  }
+}

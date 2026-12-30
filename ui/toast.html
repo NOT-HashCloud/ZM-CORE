@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>ZM Alert</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #11151d; color: #f1f3f7; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+.box { width: 100%; height: 100%; padding: 12px 14px; border: 1.5px solid #76b900; display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; }
+.txt { min-width: 0; flex: 1; }
+.tag { font-size: 11px; font-weight: 700; color: #76b900; }
+.ttl, .sub { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ttl { font-size: 13.5px; font-weight: 700; }
+.sub { font-size: 11.5px; color: #aab2c1; }
+.cls { width: 24px; height: 24px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05); color: #aab2c1; cursor: pointer; flex-shrink: 0; }
+.cls:hover { background: #dc2626; color: #fff; border-color: #dc2626; }
+</style>
+</head>
+<body>
+<div class="box" id="box">
+  <div class="txt">
+    <div class="tag" id="tag">ZM Core release alert</div>
+    <div class="ttl" id="t" dir="auto">A game is out</div>
+    <div class="sub" id="s" dir="auto">Click to open Offline Games.</div>
+  </div>
+  <button type="button" class="cls" id="cls" title="Dismiss">&times;</button>
+</div>
+<script src="js/toast_alert.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+_data_backup_*/
+build_log_attempt*.txt
+overnight_report.txt
+js_check.txt
+happy_pizza.mp4
+*.zmv
+src-tauri/target/
+ZM-Core.exe
+installer_output/
+
+*.zmk
+*.dpapi
+_archive/
+media/
+joke_song.webm
+sensors/
+tools/test_report.txt
