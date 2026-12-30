@@ -460,7 +460,7 @@ const PRELOADED_GAMES_DB: &[PreloadedGameEntry] = &[
     engine_tech: "Santa Monica / Jetpack PC Engine, DirectX 12, DLSS / Frame Gen.",
     saves_and_cfg: "Saves: %USERPROFILE%\\Saved Games\\God of War Ragnarök\\<ID>\\",
     known_fixes: "Realm-between-Realms FPS drop or audio crackle: set Tessellation & Reflections to Medium/High, update DLSS DLL, and ensure Windows Spatial Sound is Off if dialogue mutes.",
-    mechanics_primer: "Blue rings = Shield Strike interrupt (double tap L1); Yellow rings = Parry; Red rings = Dodge. Frost Awaken / Whiplash empowers elemental status; stun-grab finishes build resources.",
+    mechanics_primer: "Blue rings = Shield Strike interrupt (double tap L1); Yellow rings = Parry; Red rings = Dodge. Frost Awaken / Whiplash empowers elemental status; stun-grab finishes build resources. Main chapters in order: 1 Surviving Fimbulwinter, 2 The Quest for Tyr, 3 Old Friends, 4 Groa's Secret, 5 The Lost Sanctuary, 6 The Reckoning, 7 The Runaway, 8 Into the Fire, 9 The Word of Fate, 10 Forging Destiny, 11 Unleashing Hel, 12 Reunion, 13 Creatures of Prophecy, 14 Unlocking the Mask, 15 Hunting for Solace, 16 The Summoning, 17 The Realms at War, 18 Beyond Ragnarok (after the story).",
   },
   PreloadedGameEntry {
     title: "Hollow Knight",
@@ -1361,7 +1361,7 @@ fn gather_grounded_rag_context(
 
   // Layer 2: Check 7-Day Disk Cache before live network RAG
   let cache_key = format!(
-    "v4|{}|{}|{}",
+    "v5|{}|{}|{}",
     norm_tokens(game_title),
     if is_tech { "tech" } else { "guide" },
     norm_tokens(question).chars().take(90).collect::<String>()
@@ -1536,7 +1536,8 @@ fn wiki_search_words(question: &str, game: &str) -> Vec<String> {
     "you", "get", "are", "this", "that", "from", "should", "would", "could", "have", "has", "need", "want", "give",
     "tell", "about", "best", "good", "beat", "kill", "defeat", "fight", "find", "use", "make", "build", "boss",
     "guide", "tips", "tip", "help", "next", "step", "spoiler", "free", "after", "before", "location", "located",
-    "against", "into", "there", "his", "her", "its", "please",
+    "against", "into", "there", "his", "her", "its", "please", "finished", "finish", "completed", "done", "just", "now",
+    "main", "quest", "quests", "mission", "chapter", "chapters", "list", "order",
   ];
   let game_words = norm_tokens(game);
   norm_tokens(question)
@@ -1579,7 +1580,9 @@ fn search_wiki(api: &str, game: &str, must_match: bool, query: &str) -> Option<V
 fn wiki_intent(question: &str) -> &'static [&'static str] {
   let q = format!(" {} ", norm_tokens(question));
   let asks = |list: &[&str]| list.iter().any(|w| q.contains(&format!(" {} ", w)));
-  if asks(&["beat", "kill", "defeat", "fight", "dodge", "strategy", "boss"]) {
+  if asks(&["next"]) && asks(&["quest", "chapter", "mission", "order"]) {
+    &["previous", "next", "followed", "following", "preceded", "after", "chapter", "quest", "main"]
+  } else if asks(&["beat", "kill", "defeat", "fight", "dodge", "strategy", "boss"]) {
     &["strategy", "strategies", "attack", "attacks", "dodge", "dodging", "phase", "weak", "weakness", "stagger", "avoid", "vulnerable"]
   } else if asks(&["where", "find", "get", "location", "located", "unlock", "reach"]) {
     &["location", "found", "located", "obtained", "drops", "dropped", "chest", "near", "sold", "merchant", "reward", "unlocked"]
@@ -1593,6 +1596,10 @@ fn wiki_intent(question: &str) -> &'static [&'static str] {
 fn wiki_passages(html: &str, words: &[String], intent: &[&str]) -> String {
   let mut clean = html.to_string();
   for tag in ["script", "style", "noscript", "aside", "nav"] {
+    // The info box of a quest page names the previous and the next quest.
+    if tag == "aside" && intent.contains(&"previous") {
+      continue;
+    }
     clean = drop_html_block(&clean, tag);
   }
   let text = strip_html_clean(&clean);
@@ -1715,6 +1722,8 @@ fn without_heading(line: &str) -> &str {
     "step", "next", "best", "good", "important", "notes", "note", "keep", "stay", "patient", "patience", "aggressive",
     "defensive", "offensive", "close", "range", "ranged", "melee", "healing", "heal", "health", "stamina", "control",
     "crowd", "mechanics", "mechanic", "basics", "basic", "advanced", "common", "mistakes", "mistake", "settings",
+    "parry", "parrying", "flame", "wave", "ground", "slam", "strike", "sweep", "sweeping", "interrupt", "upgrade", "leave",
+    "enter", "return", "meet", "complete", "gather", "trial", "chapter", "quest", "objective", "objectives", "save",
   ];
   let is_title = line.trim_start().starts_with('#');
   let text = line.trim_start_matches(|c: char| {
@@ -1723,8 +1732,12 @@ fn without_heading(line: &str) -> &str {
   let (heading, rest) = if is_title {
     (text, "")
   } else {
-    match text.split_once(':') {
-      Some(parts) if parts.0.split_whitespace().count() <= 8 => parts,
+    let end = [":", " - ", " \u{2013} ", " \u{2014} "]
+      .iter()
+      .filter_map(|mark| text.find(*mark).map(|at| (at, mark.len())))
+      .min();
+    match end {
+      Some((at, len)) if text[..at].split_whitespace().count() <= 8 => (&text[..at], &text[at + len..]),
       _ => return line,
     }
   };
@@ -1915,6 +1928,14 @@ fn pick_notes(text: &str, asked: &str) -> String {
 
 // ======================= FIX #252 / #253: PROGRESS AND SCREENSHOT =======================
 
+// FIX #297: these questions only make sense together with the saved progress.
+fn asks_what_is_next(question: &str) -> bool {
+  let q = format!(" {} ", norm_tokens(question));
+  [" next ", " what now ", " after this ", " after that ", " where do i go ", " what should i do ", " what do i do ", " continue "]
+    .iter()
+    .any(|w| q.contains(w))
+}
+
 fn progress_rule(progress: Option<&String>, allow_spoilers: bool) -> String {
   let Some(reached) = progress.filter(|p| !p.trim().is_empty()) else { return String::new(); };
   let limit = if allow_spoilers {
@@ -2074,7 +2095,7 @@ fn call_gemini_chat(
   );
   // 3.8 Flash thinks at "medium" by default, which can outlast the time limit. "low" answers sooner.
   let mut gen_cfg = serde_json::json!({ "temperature": 0.25 });
-  if model.starts_with("gemini-3.8") {
+  if model.starts_with("gemini-3.8") || model.starts_with("gemini-3.6") {
     gen_cfg["thinkingConfig"] = serde_json::json!({ "thinkingLevel": "low" });
   }
   let mut contents = build_gemini_contents(history, final_user_prompt);
@@ -2214,7 +2235,7 @@ static PAUSED_MODELS: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec:
 
 fn is_paused(label: &str) -> bool {
   // The last model of each provider is always tried, so there is always someone to ask.
-  if matches!(label, "Gemini 2.5 Flash" | "Groq Qwen 3.8 27B" | "OpenRouter Gemma 4 Free") {
+  if matches!(label, "Gemini 3.5 Flash-Lite" | "Groq Qwen 3.8 27B" | "OpenRouter Gemma 4 Free") {
     return false;
   }
   PAUSED_MODELS
@@ -2252,8 +2273,8 @@ fn ask_best_model(
   if !keys.gemini_key.is_empty() {
     for (model, label) in [
       ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+      ("gemini-3.6-flash", "Gemini 3.6 Flash"),
       ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
-      ("gemini-2.5-flash", "Gemini 2.5 Flash"),
     ] {
       if !in_time() { break; }
       if is_paused(label) { continue; }
@@ -2689,6 +2710,10 @@ pub async fn ask_guide_ai(
       &q,
       existing_thread_opt.as_ref().map(|t| t.messages.as_slice()).unwrap_or(&[]),
     );
+    let search_q = match profile_snap.game_progress.get(&detected_game) {
+      Some(progress) if asks_what_is_next(&q) => format!("{} next main quest chapter list in order", progress),
+      _ => search_q,
+    };
     let (rag_block, mut sources_used) = gather_grounded_rag_context(&detected_game, preloaded, &search_q);
 
     // 3. Build personalized player & progress memory block
@@ -2764,7 +2789,7 @@ pub async fn ask_guide_ai(
       "You are ZM Core Guide AI v2, an expert, zero-fluff PC gaming & troubleshooting assistant.\n\
        {}\n\
        ACCURACY RULES:\n\
-       1. Ground your answer strictly in the VERIFIED GAME PROFILE, PCGAMINGWIKI DATA, and LIVE GUIDE SNIPPETS provided when relevant. Never invent fake menu names, fake config paths, or nonexistent items. If the reference data is about a different game or does not answer the question, ignore it and say what you are unsure about. Use the correct names of items, skills, bosses and places, and never invent one. If you do not know a name, describe the thing in a few words and do not mention that the name is missing. Do not recommend gear the player cannot have yet.\n\
+       1. Ground your answer strictly in the VERIFIED GAME PROFILE, PCGAMINGWIKI DATA, and LIVE GUIDE SNIPPETS provided when relevant. Never invent fake menu names, fake config paths, or nonexistent items. If the reference data is about a different game or does not answer the question, ignore it and say what you are unsure about. Use the correct names of items, skills, bosses and places, and never invent one. If you do not know a name, describe the thing in a few words and do not mention that the name is missing. Never guess the order of chapters, quests or bosses, their numbers, or their objectives. If the reference data does not contain them, say plainly that you could not find them. Do not recommend gear the player cannot have yet.\n\
        2. For crashes, FPS drops, stutter, saves, or controller bugs: tailor instructions specifically to the player's Windows 11 PC specs (e.g. NVIDIA Control Panel, exact %APPDATA%/%LOCALAPPDATA% paths, DX11/DX12 flags) using clear numbered steps.\n\
        3. Keep answers Scannable, Direct, and Practical while playing (short bullet points, bold key items/paths). If something varies by game patch and isn't confirmed in the reference data, say so briefly instead of guessing.\n\n\
        [PLAYER & HARDWARE MEMORY]\n{}",
@@ -3006,6 +3031,19 @@ mod tests {
   }
 
   #[test]
+  fn questions_about_what_is_next_use_the_progress() {
+    assert!(asks_what_is_next("what is the next chapter"));
+    assert!(!asks_what_is_next("How do I beat Malenia?"));
+    let search = "finished The Word of Fate next main quest chapter list in order";
+    assert_eq!(wiki_search_words(search, "God of War"), vec!["word", "fate"]);
+    let page = "<p>Quest</p><aside>Previous Into the Fire Next Forging Destiny</aside>";
+    let words = vec!["fate".to_string()];
+    assert!(wiki_passages(page, &words, wiki_intent(search)).contains("Forging Destiny"));
+    let answer = "* Dodge the Ground Slam \u{2013} Red rings show the timing.\n* Leave Midgard - Talk to her.";
+    assert!(unconfirmed_names(answer, "nothing").is_empty());
+  }
+
+  #[test]
   fn busy_models_are_paused() {
     let note = model_failed("OpenRouter Auto Free", "This model is currently experiencing high demand.");
     assert!(note.contains("too busy") && is_paused("OpenRouter Auto Free"));
@@ -3020,10 +3058,10 @@ mod tests {
   #[test]
   fn slow_models_are_paused_but_never_the_last_one() {
     assert!(model_failed("Gemini 3.8 Flash", "curl: (28) Operation timed out").contains("too slow"));
-    model_failed("Gemini 2.5 Flash", "curl: (28) Operation timed out");
+    model_failed("Gemini 3.5 Flash-Lite", "curl: (28) Operation timed out");
     model_failed("Groq GPT-OSS 20B", "Invalid key");
     assert!(is_paused("Gemini 3.8 Flash"));
-    assert!(!is_paused("Gemini 2.5 Flash"));
+    assert!(!is_paused("Gemini 3.5 Flash-Lite"));
     assert!(!is_paused("Groq GPT-OSS 20B"));
   }
 

@@ -1,6 +1,9 @@
-ZM CORE 3.6.2 - WHAT'S NEW
+ZM CORE 3.6.3 - WHAT'S NEW
 
 Your games, clips, themes and settings are kept.
+
+NEW IN 3.6.3
+- Guide AI: "What is next?" uses your saved progress, and Guide AI no longer guesses chapters.
 
 NEW IN 3.6.2
 - Guide AI: headings stay as they are, and busy models are skipped.
