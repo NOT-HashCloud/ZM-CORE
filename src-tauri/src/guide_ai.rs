@@ -1361,7 +1361,7 @@ fn gather_grounded_rag_context(
 
   // Layer 2: Check 7-Day Disk Cache before live network RAG
   let cache_key = format!(
-    "v3|{}|{}|{}",
+    "v4|{}|{}|{}",
     norm_tokens(game_title),
     if is_tech { "tech" } else { "guide" },
     norm_tokens(question).chars().take(90).collect::<String>()
@@ -1475,8 +1475,8 @@ fn known_wiki_api(title: &str) -> Option<&'static str> {
     "Sekiro: Shadows Die Twice" => "https://sekiro-shadows-die-twice.fandom.com/api.php",
     "Dark Souls III" => "https://darksouls.fandom.com/api.php",
     "Armored Core VI: Fires of Rubicon" => "https://armoredcore.fandom.com/api.php",
-    "League of Legends" | "Teamfight Tactics" => "https://wiki.leagueoflegends.com/api.php",
-    "Legends of Runeterra" => "https://leagueoflegends.fandom.com/api.php",
+    "League of Legends" | "Teamfight Tactics" | "Legends of Runeterra" => "https://leagueoflegends.fandom.com/api.php",
+    "Ghost of Tsushima" => "https://ghostoftsushima.fandom.com/api.php",
     "Counter-Strike 2" => "https://counterstrike.fandom.com/api.php",
     "Cyberpunk 2077" => "https://cyberpunk.fandom.com/api.php",
     "The Legend of Zelda: Ocarina of Time" => "https://zelda.fandom.com/api.php",
@@ -1508,6 +1508,25 @@ fn wiki_candidates(game: &str) -> Vec<(String, bool)> {
     list.push((format!("https://{}.fandom.com/api.php", compact), true));
   }
   list
+}
+
+// The wiki that answered for a game, so the others are not asked again.
+static WIKI_OF: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn wikis_for(game: &str) -> Vec<(String, bool)> {
+  let found = WIKI_OF.lock().ok().and_then(|list| list.iter().find(|w| w.0 == game).map(|w| w.1.clone()));
+  match found {
+    Some(api) => vec![(api, false)],
+    None => wiki_candidates(game),
+  }
+}
+
+fn remember_wiki(game: &str, api: &str) {
+  if let Ok(mut list) = WIKI_OF.lock() {
+    if !list.iter().any(|w| w.0 == game) {
+      list.push((game.to_string(), api.to_string()));
+    }
+  }
 }
 
 // Keeps the words that name something: "How do I beat Malenia?" becomes "malenia".
@@ -1556,7 +1575,47 @@ fn search_wiki(api: &str, game: &str, must_match: bool, query: &str) -> Option<V
   if titles.is_empty() { None } else { Some(titles) }
 }
 
-fn read_wiki_page(api: &str, title: &str, words: &[String]) -> Option<String> {
+// FIX #295: words that show which part of a wiki page answers this kind of question.
+fn wiki_intent(question: &str) -> &'static [&'static str] {
+  let q = format!(" {} ", norm_tokens(question));
+  let asks = |list: &[&str]| list.iter().any(|w| q.contains(&format!(" {} ", w)));
+  if asks(&["beat", "kill", "defeat", "fight", "dodge", "strategy", "boss"]) {
+    &["strategy", "strategies", "attack", "attacks", "dodge", "dodging", "phase", "weak", "weakness", "stagger", "avoid", "vulnerable"]
+  } else if asks(&["where", "find", "get", "location", "located", "unlock", "reach"]) {
+    &["location", "found", "located", "obtained", "drops", "dropped", "chest", "near", "sold", "merchant", "reward", "unlocked"]
+  } else if asks(&["build", "stats", "weapon", "armor", "upgrade", "best", "level"]) {
+    &["scaling", "damage", "requirements", "stats", "strength", "dexterity", "effect", "upgrade", "passive", "recommended"]
+  } else {
+    &[]
+  }
+}
+
+fn wiki_passages(html: &str, words: &[String], intent: &[&str]) -> String {
+  let mut clean = html.to_string();
+  for tag in ["script", "style", "noscript", "aside", "nav"] {
+    clean = drop_html_block(&clean, tag);
+  }
+  let text = strip_html_clean(&clean);
+  let tokens: Vec<&str> = text.split_whitespace().collect();
+  let mut parts: Vec<(usize, usize, String)> = tokens
+    .chunks(110)
+    .enumerate()
+    .map(|(i, part)| {
+      let passage = part.join(" ");
+      let low = format!(" {} ", norm_tokens(&passage));
+      let has = |w: &str| low.contains(&format!(" {} ", w));
+      let score = words.iter().filter(|w| has(w.as_str())).count() * 2 + intent.iter().filter(|w| has(w)).count();
+      (score, i, passage)
+    })
+    .filter(|p| p.0 > 0)
+    .collect();
+  parts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+  parts.truncate(3);
+  parts.sort_by_key(|p| p.1);
+  parts.iter().map(|p| p.2.chars().take(700).collect::<String>()).collect::<Vec<_>>().join(" ... ")
+}
+
+fn read_wiki_page(api: &str, title: &str, words: &[String], intent: &[&str]) -> Option<String> {
   let address = format!(
     "{}?action=parse&prop=text&redirects=1&disablelimitreport=1&format=json&page={}",
     api,
@@ -1564,7 +1623,7 @@ fn read_wiki_page(api: &str, title: &str, words: &[String]) -> Option<String> {
   );
   let raw = secure_curl_get(&address, 8, 4 * 1024 * 1024, 2, GUIDE_RAG_UA).ok()?;
   let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-  let body = best_page_passages(v.pointer("/parse/text/*")?.as_str()?, words);
+  let body = wiki_passages(v.pointer("/parse/text/*")?.as_str()?, words, intent);
   if body.len() < 40 {
     return None;
   }
@@ -1577,6 +1636,7 @@ fn fetch_wiki_passages(game: &str, question: &str) -> String {
   if words.is_empty() {
     return String::new();
   }
+  let intent = wiki_intent(question);
   let mut queries = vec![words.join(" ")];
   if words.len() > 1 {
     // Wikis want every word on the page, so the longest word alone is the second try.
@@ -1585,7 +1645,7 @@ fn fetch_wiki_passages(game: &str, question: &str) -> String {
     }
   }
   for query in queries {
-    let searches: Vec<_> = wiki_candidates(game)
+    let searches: Vec<_> = wikis_for(game)
       .into_iter()
       .map(|(api, must_match)| {
         let (game, query) = (game.to_string(), query.clone());
@@ -1593,11 +1653,12 @@ fn fetch_wiki_passages(game: &str, question: &str) -> String {
       })
       .collect();
     let Some((api, titles)) = searches.into_iter().find_map(|h| h.join().ok().flatten()) else { continue; };
+    remember_wiki(game, &api);
     let pages: Vec<_> = titles
       .into_iter()
       .map(|title| {
         let (api, words) = (api.clone(), words.clone());
-        std::thread::spawn(move || read_wiki_page(&api, &title, &words))
+        std::thread::spawn(move || read_wiki_page(&api, &title, &words, intent))
       })
       .collect();
     let text = pages.into_iter().filter_map(|h| h.join().ok().flatten()).collect::<Vec<_>>().join("\n");
@@ -1662,6 +1723,65 @@ fn unconfirmed_names(answer: &str, known: &str) -> Vec<String> {
     note_unconfirmed_name(&mut run, &known, &mut found);
   }
   found
+}
+
+// "Surviving Waterfowl Dance" is about "Waterfowl Dance".
+fn without_verb(name: &str) -> &str {
+  const VERBS: &[&str] = &[
+    "use", "equip", "get", "take", "avoid", "punish", "dodge", "dodging", "find", "survive", "surviving", "defeat",
+    "beat", "try", "bring", "kill", "reach", "visit", "craft", "throw", "start", "enter", "upgrade", "using", "beating",
+  ];
+  match name.split_once(' ') {
+    Some((first, rest)) if VERBS.contains(&first.to_lowercase().as_str()) => rest,
+    _ => name,
+  }
+}
+
+// None means that this wiki did not answer or is about another game.
+fn wiki_has_name(api: &str, game: &str, must_match: bool, name: &str) -> Option<bool> {
+  let address = format!(
+    "{}?action=query&meta=siteinfo&siprop=general&list=search&srlimit=5&srprop=snippet&srsearch={}&format=json",
+    api,
+    url_encode_simple(name)
+  );
+  let raw = secure_curl_get(&address, 6, 512 * 1024, 2, GUIDE_RAG_UA).ok()?;
+  let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+  let site = norm_tokens(v.pointer("/query/general/sitename").and_then(|x| x.as_str()).unwrap_or(""));
+  if must_match && !site.contains(&norm_tokens(game)) {
+    return None;
+  }
+  let wanted = format!(" {} ", norm_tokens(name));
+  let hits = v.pointer("/query/search")?.as_array()?;
+  Some(hits.iter().any(|hit| {
+    ["title", "snippet"].iter().any(|key| {
+      let text = hit.get(*key).and_then(|x| x.as_str()).unwrap_or("");
+      format!(" {} ", norm_tokens(&strip_html_clean(text))).contains(&wanted)
+    })
+  }))
+}
+
+// FIX #293: asks the wiki of the game about every unknown name. None means that no wiki answered.
+fn names_missing_in_wiki(game: &str, names: &[String]) -> Option<Vec<String>> {
+  let checks: Vec<_> = names
+    .iter()
+    .map(|name| {
+      let (game, name) = (game.to_string(), without_verb(name).to_string());
+      std::thread::spawn(move || {
+        wikis_for(&game).into_iter().find_map(|(api, must_match)| wiki_has_name(&api, &game, must_match, &name))
+      })
+    })
+    .collect();
+  let mut answered = false;
+  let mut missing = Vec::new();
+  for (name, check) in names.iter().zip(checks) {
+    if let Some(is_there) = check.join().ok().flatten() {
+      answered = true;
+      if !is_there {
+        missing.push(name.clone());
+      }
+    }
+  }
+  if answered { Some(missing) } else { None }
 }
 
 // ======================= FIX #251: WRONG ANSWERS =======================
@@ -2053,6 +2173,32 @@ fn try_local_ollama_chat(
   Some((format!("Local Ollama ({})", model), ans))
 }
 
+// FIX #294: a model that did not answer in time is left out for 10 minutes.
+const MODEL_PAUSE: Duration = Duration::from_secs(10 * 60);
+static PAUSED_MODELS: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+fn is_paused(label: &str) -> bool {
+  // The last model of each provider is always tried, so there is always someone to ask.
+  if matches!(label, "Gemini 2.5 Flash" | "Groq Qwen 3.8 27B" | "OpenRouter Gemma 4 Free") {
+    return false;
+  }
+  PAUSED_MODELS
+    .lock()
+    .map(|list| list.iter().any(|m| m.0 == label && m.1.elapsed() < MODEL_PAUSE))
+    .unwrap_or(false)
+}
+
+fn model_failed(label: &str, error: &str) -> String {
+  if !error.contains("(28)") && !error.contains("timed out") {
+    return format!("{}: {}", label, error);
+  }
+  if let Ok(mut list) = PAUSED_MODELS.lock() {
+    list.retain(|m| m.0 != label);
+    list.push((label.to_string(), std::time::Instant::now()));
+  }
+  format!("{}, which was too slow", label)
+}
+
 // Tries the free models one after another and returns (model, answer). Pictures only go to models that can see them.
 fn ask_best_model(
   keys: &GuideAiKeys,
@@ -2073,10 +2219,11 @@ fn ask_best_model(
       ("gemini-2.5-flash", "Gemini 2.5 Flash"),
     ] {
       if !in_time() { break; }
+      if is_paused(label) { continue; }
       tried.push(label.into());
       match call_gemini_chat(&keys.gemini_key, model, sys_prompt, history, prompt, image) {
         Ok(answer) => return Some((label.into(), answer)),
-        Err(e) => *last_err = format!("{}: {}", label, e),
+        Err(e) => *last_err = model_failed(label, &e),
       }
     }
   }
@@ -2088,13 +2235,14 @@ fn ask_best_model(
       ("qwen/qwen3.8-27b", "Groq Qwen 3.8 27B"),
     ] {
       if !in_time() { break; }
+      if is_paused(label) { continue; }
       tried.push(label.into());
       match call_openai_compat_chat(
         "https://api.groq.com/openai/v1/chat/completions",
         model, sys_prompt, history, prompt, Some(&keys.groq_key), &[], 20, None,
       ) {
         Ok(answer) => return Some((label.into(), answer)),
-        Err(e) => *last_err = format!("{}: {}", label, e),
+        Err(e) => *last_err = model_failed(label, &e),
       }
     }
   }
@@ -2109,13 +2257,14 @@ fn ask_best_model(
       ("google/gemma-4-26b-a4b-it:free", "OpenRouter Gemma 4 Free"),
     ] {
       if !in_time() { break; }
+      if is_paused(label) { continue; }
       tried.push(label.into());
       match call_openai_compat_chat(
         "https://openrouter.ai/api/v1/chat/completions",
         model, sys_prompt, history, prompt, Some(&keys.openrouter_key), &extra, 24, image,
       ) {
         Ok(answer) => return Some((label.into(), answer)),
-        Err(e) => *last_err = format!("{}: {}", label, e),
+        Err(e) => *last_err = model_failed(label, &e),
       }
     }
   }
@@ -2578,7 +2727,7 @@ pub async fn ask_guide_ai(
       "You are ZM Core Guide AI v2, an expert, zero-fluff PC gaming & troubleshooting assistant.\n\
        {}\n\
        ACCURACY RULES:\n\
-       1. Ground your answer strictly in the VERIFIED GAME PROFILE, PCGAMINGWIKI DATA, and LIVE GUIDE SNIPPETS provided when relevant. Never invent fake menu names, fake config paths, or nonexistent items. If the reference data is about a different game or does not answer the question, ignore it and say what you are unsure about. Name a specific item, skill, boss or location only if it appears in the reference data; otherwise give general advice and say the exact name is not confirmed. Do not recommend gear the player cannot have yet.\n\
+       1. Ground your answer strictly in the VERIFIED GAME PROFILE, PCGAMINGWIKI DATA, and LIVE GUIDE SNIPPETS provided when relevant. Never invent fake menu names, fake config paths, or nonexistent items. If the reference data is about a different game or does not answer the question, ignore it and say what you are unsure about. Use the correct names of items, skills, bosses and places, and never invent one. If you do not know a name, describe the thing in a few words and do not mention that the name is missing. Do not recommend gear the player cannot have yet.\n\
        2. For crashes, FPS drops, stutter, saves, or controller bugs: tailor instructions specifically to the player's Windows 11 PC specs (e.g. NVIDIA Control Panel, exact %APPDATA%/%LOCALAPPDATA% paths, DX11/DX12 flags) using clear numbered steps.\n\
        3. Keep answers Scannable, Direct, and Practical while playing (short bullet points, bold key items/paths). If something varies by game patch and isn't confirmed in the reference data, say so briefly instead of guessing.\n\n\
        [PLAYER & HARDWARE MEMORY]\n{}",
@@ -2644,36 +2793,45 @@ pub async fn ask_guide_ai(
       };
     };
 
-    // FIX #250: names that are in none of the sources go back to the model once.
+    // FIX #250/#293: names that are in none of the sources are looked up in the wiki. Only the ones
+    // that are missing there too go back to the model, once.
     let mut names_tag = String::new();
     if image.is_none() && !rag_block.is_empty() && !detected_game.is_empty() {
       let asked_before: Vec<&str> = prior_history.iter().filter(|m| m.role == "user").map(|m| m.text.as_str()).collect();
       let known = format!("{}\n{}\n{}\n{}", rag_block, sys_prompt, q, asked_before.join("\n"));
       let unknown = unconfirmed_names(&answer, &known);
-      names_tag = " \u{b7} Names Checked".into();
-      if !unknown.is_empty() {
-        let fix_prompt = format!(
-          "This answer was written for a player of {}. These names are not in the reference data: {}.\n\
-           Rewrite the answer. If a name is an item, skill, boss, character or place, remove it or replace it with general advice \
-           and say that the exact name is not confirmed. If it is a heading, a menu name or ordinary words, keep it. \
-           Change nothing else. Keep the language and the format. Return only the answer.\n\n\
-           REFERENCE DATA:\n{}\n\nANSWER:\n{}",
-          detected_game,
-          unknown.join("; "),
-          rag_block.chars().take(5000).collect::<String>(),
-          answer
-        );
-        let (mut fix_tried, mut fix_err) = (Vec::new(), String::new());
-        let fixed = ask_best_model(
-          &route_keys, "You correct answers of a game guide.", &[], &fix_prompt, None, &mut fix_tried, &mut fix_err,
-        );
-        match fixed {
-          Some((_, text)) if text.chars().count() * 3 >= answer.chars().count() => answer = text,
-          _ => names_tag = format!(" \u{b7} Not confirmed: {}", unknown.join(", ")),
+      let missing = if unknown.is_empty() { Some(unknown) } else { names_missing_in_wiki(&detected_game, &unknown) };
+      match missing {
+        None => names_tag = " \u{b7} Names not checked".into(),
+        Some(list) if list.is_empty() => names_tag = " \u{b7} Names Checked".into(),
+        Some(list) => {
+          let fix_prompt = format!(
+            "This answer was written for a player of {}. These names were not found in the game's wiki: {}.\n\
+             Rewrite the answer. If a name is an item, skill, boss, character or place, describe it in general words instead. \
+             If it is a heading, a menu name or ordinary words, keep it. Never write that a name is missing or not confirmed. \
+             Change nothing else. Keep the language and the format. Return only the answer.\n\nANSWER:\n{}",
+            detected_game,
+            list.join("; "),
+            answer
+          );
+          let (mut fix_tried, mut fix_err) = (Vec::new(), String::new());
+          let fixed = ask_best_model(
+            &route_keys, "You correct answers of a game guide.", &[], &fix_prompt, None, &mut fix_tried, &mut fix_err,
+          );
+          match fixed {
+            Some((_, text)) if text.chars().count() * 3 >= answer.chars().count() => {
+              answer = text;
+              let gone: Vec<&str> = list.iter().map(|n| n.as_str()).filter(|n| !answer.contains(n)).collect();
+              names_tag = " \u{b7} Names Checked".into();
+              if !gone.is_empty() {
+                names_tag.push_str(&format!(", removed: {}", gone.join(", ")));
+              }
+            }
+            _ => names_tag = format!(" \u{b7} Not confirmed: {}", list.join(", ")),
+          }
         }
       }
     }
-
     // 5. Persist user turn + grounded AI reply into guide_chats.json
     let ts = now_sec();
     let user_meta = format!(
@@ -2789,6 +2947,33 @@ mod tests {
     assert!(picked.contains("controller") && picked.contains("Bloodhound"));
     assert!(picked.chars().count() < 4000);
     assert_eq!(pick_notes("Short file.", "anything"), "Short file.");
+  }
+
+  #[test]
+  fn wiki_parts_fit_the_question() {
+    let story = "Malenia story text ".repeat(100);
+    let help = "To dodge her attacks use this strategy in phase two ".repeat(11);
+    let words = vec!["malenia".to_string()];
+    let picked = wiki_passages(&format!("<p>{}</p><p>{}</p>", story, help), &words, wiki_intent("How do I beat Malenia?"));
+    assert!(picked.contains("strategy"));
+    assert!(wiki_intent("hello").is_empty());
+    assert!(known_wiki_api("Ghost of Tsushima").is_some());
+  }
+
+  #[test]
+  fn verbs_are_not_part_of_a_name() {
+    assert_eq!(without_verb("Surviving Waterfowl Dance"), "Waterfowl Dance");
+    assert_eq!(without_verb("Moonlit Golden Sword"), "Moonlit Golden Sword");
+  }
+
+  #[test]
+  fn slow_models_are_paused_but_never_the_last_one() {
+    assert!(model_failed("Gemini 3.8 Flash", "curl: (28) Operation timed out").contains("too slow"));
+    model_failed("Gemini 2.5 Flash", "curl: (28) Operation timed out");
+    model_failed("Groq GPT-OSS 20B", "Invalid key");
+    assert!(is_paused("Gemini 3.8 Flash"));
+    assert!(!is_paused("Gemini 2.5 Flash"));
+    assert!(!is_paused("Groq GPT-OSS 20B"));
   }
 
   #[test]

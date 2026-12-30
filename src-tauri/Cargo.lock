@@ -4210,7 +4210,7 @@ checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
 
 [[package]]
 name = "zm-core"
-version = "3.6.0"
+version = "3.6.1"
 dependencies = [
  "serde",
  "serde_json",

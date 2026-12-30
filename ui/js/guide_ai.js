@@ -50,8 +50,11 @@ const escH = (s) => (typeof window.esc === "function"
 function formatSafeReplyHtml(raw) {
   const safe = escH(raw);
   return safe
+    .replace(/^#{1,6}\s+(.+)$/gm, "<strong>$1</strong>")
+    .replace(/^(\s*)[*-]\s+/gm, "$1&bull; ")
     .replace(/`([^`\n]{1,140})`/g, '<code class="gai-code">$1</code>')
-    .replace(/\*\*([^*\n]{1,120})\*\*/g, "<strong>$1</strong>");
+    .replace(/\*\*([^*\n]{1,120})\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\s][^*\n]{0,80}?)\*(?![*\w])/g, "$1<em>$2</em>");
 }
 
 const tryRust = async (cmd, args) => {
