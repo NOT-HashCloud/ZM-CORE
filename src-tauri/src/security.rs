@@ -478,6 +478,27 @@ pub fn secure_curl_get(
   Err("Redirect limit exceeded.".into())
 }
 
+// A file that is removed as soon as the request is finished.
+struct TempFile(PathBuf);
+
+impl TempFile {
+  fn create(text: &str) -> Result<Self, String> {
+    let stamp = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .map(|d| d.as_nanos())
+      .unwrap_or(0);
+    let path = appdata_zmcore_dir().join(format!("request_{}.tmp", stamp));
+    std::fs::write(&path, text).map_err(|e| format!("Could not prepare the request: {}", e))?;
+    Ok(Self(path))
+  }
+}
+
+impl Drop for TempFile {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_file(&self.0);
+  }
+}
+
 fn curl_config_quote(s: &str) -> String {
   let mut out = String::with_capacity(s.len() + 16);
   out.push('"');
@@ -518,7 +539,13 @@ pub fn secure_curl_post_json(
       cfg.push_str(&format!("header = {}\n", curl_config_quote(&format!("{}: {}", k, v))));
     }
   }
-  cfg.push_str(&format!("data-binary = {}\n", curl_config_quote(body_json)));
+  // Older curl versions refuse very long lines, so a request with a picture goes through a temporary file.
+  let big_body = if body_json.len() > 60_000 { Some(TempFile::create(body_json)?) } else { None };
+  let data = match &big_body {
+    Some(file) => format!("@{}", file.0.display()),
+    None => body_json.to_string(),
+  };
+  cfg.push_str(&format!("data-binary = {}\n", curl_config_quote(&data)));
 
   let mut cmd = clean_command(SYS32_CURL);
   cmd.args([

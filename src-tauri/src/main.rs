@@ -13,6 +13,7 @@ mod oem_pizza;
 mod perf_clips;
 mod ping;
 mod repack_watch;
+mod screenshot;
 mod security;
 mod support_report;
 mod vault_io;
@@ -577,6 +578,10 @@ fn main() {
       guide_ai::save_guide_player_memory,
       guide_ai::delete_guide_ai_thread,
       guide_ai::clear_guide_ai_thread,
+      guide_ai::mark_guide_answer_wrong,
+      guide_ai::export_wrong_answers,
+      guide_ai::import_guide_notes,
+      screenshot::capture_game_screenshot,
       security::open_external_link,
       support_report::export_support_report,
       custom_ui::search_game_wallpapers,

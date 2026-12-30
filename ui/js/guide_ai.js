@@ -30,6 +30,8 @@ let busy = false;
 let showKeys = false;
 let showProfile = false;
 let showGameNote = false;
+let shot = "";        // the screenshot for the next question
+let wrongCount = 0;
 let workspaceLoaded = false;
 
 let threads = [];
@@ -125,10 +127,14 @@ async function loadWorkspaceAndMigrateKeys() {
         player_name: v.profile.player_name || (state.ui && state.ui.userName) || "",
         rig_summary: v.profile.rig_summary || v.detected_rig || "",
         playstyle_note: v.profile.playstyle_note || "",
-        game_notes: v.profile.game_notes || {}
+        game_notes: v.profile.game_notes || {},
+        game_progress: v.profile.game_progress || {},
+        notes_name: v.profile.notes_name || "",
+        notes_chars: Number(v.profile.notes_chars) || 0
       };
     }
     detectedRig = v.detected_rig || "";
+    wrongCount = Number(v.wrong_count) || 0;
     preloadedGames = Array.isArray(v.preloaded_games) ? v.preloaded_games : [];
     threads = Array.isArray(v.threads) ? v.threads : [];
 
@@ -199,16 +205,66 @@ function keyPlaceholder(name, isSet) {
   return name + " free key (optional)";
 }
 
+// Pictures are made smaller and saved as JPEG, so they fit into one request.
+async function shrinkPicture(src) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const scale = Math.min(1, 1600 / img.naturalWidth);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(img.naturalWidth * scale);
+  canvas.height = Math.round(img.naturalHeight * scale);
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+
+async function useScreenshot(src) {
+  try {
+    shot = await shrinkPicture(src);
+  } catch (e) {
+    setStatus("The picture could not be read.");
+    return;
+  }
+  renderGuidePage();
+  if ($("gai-inp")) $("gai-inp").focus();
+}
+
+function wrongButtonHtml(m) {
+  if (m.role !== "bot" || !m.ts_sec) return "";
+  return `<div><button type="button" class="btn btn-sm${m.wrong ? " active" : ""}" style="height:22px;padding:0 8px;font-size:10.5px;margin-top:6px;" ` +
+    `data-gai="wrong" data-ts="${Number(m.ts_sec)}" data-on="${m.wrong ? 1 : 0}">${m.wrong ? "Marked as Wrong" : "Wrong Answer"}</button></div>`;
+}
+
+function notesHtml() {
+  const name = playerProfile.notes_name;
+  const info = name
+    ? `${escH(name)} (${Number(playerProfile.notes_chars || 0).toLocaleString("en-US")} characters)`
+    : "Import a text file with everything about how you play. Guide AI reads the parts that fit your question.";
+  return `<div class="sec-sub" dir="auto" style="font-size:10.5px;word-break:break-word;">${info}</div>` +
+    `<div style="display:flex;gap:6px;"><button type="button" class="btn btn-sm" data-gai="importNotes">${name ? "Replace .txt" : "Import .txt"}</button>` +
+    `${name ? `<button type="button" class="btn btn-sm" data-gai="removeNotes">Remove</button>` : ""}</div>`;
+}
+
+function shotHtml() {
+  if (!shot) return "";
+  return `<div class="card" style="display:flex;align-items:center;gap:10px;padding:8px 11px;">` +
+    `<img src="${shot}" alt="Screenshot" style="height:72px;border-radius:6px;" />` +
+    `<div class="sec-sub" style="flex:1;">This picture is sent once, with your next question.</div>` +
+    `<button type="button" class="btn btn-sm" data-gai="dropShot">Remove</button></div>`;
+}
+
 function renderGuidePage() {
   const page = $("page-guide");
   if (!page) return;
   const g = ensureGuideState();
   const curThread = activeThreadObj();
+  const typedQuestion = $("gai-inp") ? $("gai-inp").value : "";
   const msgs = curThread && Array.isArray(curThread.messages) ? curThread.messages : [];
 
   const curGame = canonicalGameKey(g.game || (curThread && curThread.game) || "");
   const inPreloaded = curGame && preloadedGames.some((p) => p.title.toLowerCase() === curGame.toLowerCase());
   const savedGameNote = curGame && playerProfile.game_notes ? (playerProfile.game_notes[curGame] || "") : "";
+  const savedProgress = curGame && playerProfile.game_progress ? (playerProfile.game_progress[curGame] || "") : "";
 
   const hasCustomKey = Boolean(keyStatus.gemini_set || keyStatus.groq_set || keyStatus.openrouter_set);
   const vaultReady = Boolean(hasCustomKey || keyStatus.bundled_ready);
@@ -247,7 +303,7 @@ function renderGuidePage() {
     ? msgs.map((m) =>
         `<div class="gai-msg ${m.role === "user" ? "user" : "bot"}" dir="auto">` +
         `${m.role === "user" ? escH(m.text) : formatSafeReplyHtml(m.text)}` +
-        `${m.meta ? `<div class="gai-meta">${escH(m.meta)}</div>` : ""}</div>`
+        `${m.meta ? `<div class="gai-meta">${escH(m.meta)}</div>` : ""}${wrongButtonHtml(m)}</div>`
       ).join("")
     : `<div style="display:flex;flex-direction:column;gap:9px;padding:4px;">` +
       `<div class="sec-sub">Connected to ZM Core's <strong>Preloaded Game Database</strong>, live <strong>PCGamingWiki</strong> troubleshooting API, and <strong>saved chat memory</strong>. Pick a prompt or ask anything:</div>` +
@@ -262,6 +318,7 @@ function renderGuidePage() {
 <button type="button" class="btn btn-accent btn-sm" data-gai="newChat">+ New Chat</button>
 </div>
 <div class="gai-threads">${threadsHtml}</div>
+${wrongCount ? `<button type="button" class="btn btn-sm" data-gai="exportWrong" title="Save the list as a text file">Save Wrong Answers (${wrongCount})</button>` : ""}
 <div style="border-top:1px solid var(--line);padding-top:8px;margin-top:auto;display:flex;flex-direction:column;gap:6px;">
 <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
 <span class="sec-sub" style="font-weight:700;font-size:11px;">Player &amp; PC Memory</span>
@@ -272,6 +329,7 @@ function renderGuidePage() {
 <input type="text" class="inp" id="gai-prof-name" dir="auto" value="${escH(playerProfile.player_name)}" placeholder="Your name" style="height:26px;font-size:11.5px;" />
 <input type="text" class="inp" id="gai-prof-rig" dir="auto" value="${escH(playerProfile.rig_summary || detectedRig)}" placeholder="CPU / GPU / RAM / Laptop model" style="height:26px;font-size:11.5px;" />
 <input type="text" class="inp" id="gai-prof-style" dir="auto" value="${escH(playerProfile.playstyle_note || "")}" placeholder="Playstyle (e.g. Controller for Souls/2XKO, 1080p 144Hz)" style="height:26px;font-size:11.5px;" />
+${notesHtml()}
 <button type="button" class="btn btn-accent btn-sm" data-gai="saveProfile">Save Player Memory</button>
 </div>
 </div>
@@ -290,7 +348,7 @@ ${dbBadge}
 <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
 <input type="checkbox" id="gai-spoilers" ${g.allowSpoilers ? "checked" : ""} />Allow Spoilers
 </label>
-<button type="button" class="btn btn-sm ${(showGameNote || savedGameNote) ? "active" : ""}" data-gai="toggleGameNote">${savedGameNote ? "Progress Saved" : "+ Game Progress"}</button>
+<button type="button" class="btn btn-sm ${(showGameNote || savedGameNote || savedProgress) ? "active" : ""}" data-gai="toggleGameNote">${(savedGameNote || savedProgress) ? "Progress Saved" : "+ Game Progress"}</button>
 <button type="button" class="btn btn-sm" data-gai="toggleKeys">API Keys</button>
 ${msgs.length ? `<button type="button" class="btn btn-sm" data-gai="clearThread">Clear Turn</button>` : ""}
 </div></div>
@@ -303,7 +361,8 @@ ${msgs.length ? `<button type="button" class="btn btn-sm" data-gai="clearThread"
 <div class="gai-drawer ${(showGameNote || Boolean(savedGameNote && showGameNote)) ? "open" : ""}" id="gai-gamenote-box">
 <div class="sec-sub">Saved progress / build memory for <strong>${escH(curGame || "the selected game")}</strong> (automatically included in future chats for this game):</div>
 <div style="display:flex;gap:6px;flex-wrap:wrap;">
-<input type="text" class="inp" id="gai-gamenote-inp" dir="auto" value="${escH(savedGameNote)}" placeholder="e.g. Level 64 Dex/Bleed Nagakiba +14, currently exploring Altus Plateau..." style="flex:1;min-width:200px;" />
+<input type="text" class="inp" id="gai-progress-inp" dir="auto" value="${escH(savedProgress)}" placeholder="How far you are: chapter, area or last boss" style="flex:1;min-width:200px;" />
+<input type="text" class="inp" id="gai-gamenote-inp" dir="auto" value="${escH(savedGameNote)}" placeholder="Build and notes, e.g. Level 64 Dex/Bleed Nagakiba +14" style="flex:1;min-width:200px;" />
 <button type="button" class="btn btn-accent btn-sm" data-gai="saveGameNote">Save Note</button>
 </div>
 </div>
@@ -324,8 +383,10 @@ ${hasCustomKey ? `<button type="button" class="btn btn-sm" data-gai="clearKeys">
 
 <div class="gai-log" id="gai-log">${logHtml}</div>
 
+${shotHtml()}
 <form id="gai-form" class="card" style="display:flex;gap:6px;padding:9px 11px;">
-<input type="text" class="inp" id="gai-inp" dir="auto" placeholder="Ask a walkthrough step, build question, save path, crash fix, or follow-up..." style="flex:1;" ${busy ? "disabled" : ""} />
+<input type="text" class="inp" id="gai-inp" dir="auto" value="${escH(typedQuestion)}" placeholder="Ask a walkthrough step, build question, save path, crash fix, or follow-up..." style="flex:1;" ${busy ? "disabled" : ""} />
+<button type="button" class="btn" data-gai="shot" title="Hides ZM Core for a second and takes one picture of the game. You can also paste a picture with Ctrl+V." ${busy ? "disabled" : ""}>Screenshot</button>
 <button type="submit" class="btn btn-accent" ${busy ? "disabled" : ""}>${busy ? "Searching DB..." : "Ask"}</button>
 </form>
 </div></div>`;
@@ -337,8 +398,12 @@ ${hasCustomKey ? `<button type="button" class="btn btn-sm" data-gai="clearKeys">
 async function askGuide(prefilledQuestion) {
   if (busy || !window.isRustEngine()) return;
   const inp = $("gai-inp");
-  const q = typeof prefilledQuestion === "string" ? prefilledQuestion.trim() : (inp ? inp.value.trim() : "");
+  let q = typeof prefilledQuestion === "string" ? prefilledQuestion.trim() : (inp ? inp.value.trim() : "");
+  const image = shot;
+  if (!q && image) q = "What is shown here, and what should I do next?";
   if (!q) return;
+  if (inp) inp.value = "";
+  shot = "";
 
   const g = ensureGuideState();
   const typedGame = ($("gai-game-custom") && $("gai-game-custom").value.trim()) || g.game || "";
@@ -374,8 +439,10 @@ async function askGuide(prefilledQuestion) {
       question: q,
       allowSpoilers: Boolean(g.allowSpoilers),
       libraryGames: collectLibraryGameTitles(),
-      keys: null
+      keys: null,
+      image: image || null
     });
+    if (!r.ok || !r.value || !r.value.ok) shot = image; // keep the picture for another try
 
     if (!r.ok || !r.value) {
       tempThread.messages.push({
@@ -495,12 +562,14 @@ document.addEventListener("click", async (ev) => {
       return;
     }
     const gnote = ($("gai-gamenote-inp") && $("gai-gamenote-inp").value || "").trim();
+    const progress = ($("gai-progress-inp") && $("gai-progress-inp").value || "").trim();
     const r = await tryRust("save_guide_player_memory", {
       playerName: playerProfile.player_name || "",
       rigSummary: playerProfile.rig_summary || detectedRig,
       playstyleNote: playerProfile.playstyle_note || "",
       gameName: curGame,
-      gameNote: gnote
+      gameNote: gnote,
+      gameProgress: progress
     });
     if (r.ok && r.value) {
       playerProfile = r.value;
@@ -508,8 +577,33 @@ document.addEventListener("click", async (ev) => {
       saveState();
       showGameNote = false;
       renderGuidePage();
-      setStatus(gnote ? ("Saved progress memory for " + curGame + ".") : ("Cleared progress note for " + curGame + "."));
+      setStatus((gnote || progress) ? ("Saved progress memory for " + curGame + ".") : ("Cleared progress note for " + curGame + "."));
     }
+  } else if (act === "shot") {
+    if (busy || !window.isRustEngine()) return;
+    const r = await tryRust("capture_game_screenshot");
+    if (r.ok && r.value) await useScreenshot(r.value);
+    else setStatus("The screenshot failed: " + r.error);
+  } else if (act === "dropShot") {
+    shot = "";
+    renderGuidePage();
+  } else if (act === "wrong") {
+    const r = await tryRust("mark_guide_answer_wrong", {
+      threadId: activeThreadId, tsSec: Number(el.dataset.ts), wrong: el.dataset.on !== "1"
+    });
+    if (!r.ok || !r.value) { setStatus("The answer could not be marked: " + r.error); return; }
+    threads = threads.map((t) => (t.id === r.value.thread.id ? r.value.thread : t));
+    wrongCount = r.value.count;
+    renderGuidePage();
+  } else if (act === "exportWrong") {
+    const r = await tryRust("export_wrong_answers");
+    if (!r.ok) setStatus("The list could not be saved: " + r.error);
+    else if (r.value) setStatus("Saved: " + r.value);
+  } else if (act === "importNotes" || act === "removeNotes") {
+    const r = await tryRust("import_guide_notes", { remove: act === "removeNotes" });
+    if (!r.ok || !r.value) { setStatus("The file could not be imported: " + r.error); return; }
+    playerProfile = r.value;
+    renderGuidePage();
   } else if (act === "clearThread") {
     if (!activeThreadId) return;
     const r = await tryRust("clear_guide_ai_thread", { threadId: activeThreadId });
@@ -553,6 +647,18 @@ document.addEventListener("click", async (ev) => {
       setStatus("Could not clear keys: " + res.error);
     }
   }
+});
+
+// A picture can also be pasted into the question field, for example after Win+Shift+S.
+document.addEventListener("paste", (ev) => {
+  if (!ev.target || ev.target.id !== "gai-inp" || !ev.clipboardData) return;
+  const item = Array.from(ev.clipboardData.items).find((x) => x.type.startsWith("image/"));
+  const file = item && item.getAsFile();
+  if (!file) return;
+  ev.preventDefault();
+  const reader = new FileReader();
+  reader.onload = () => useScreenshot(String(reader.result));
+  reader.readAsDataURL(file);
 });
 
 document.addEventListener("change", (ev) => {

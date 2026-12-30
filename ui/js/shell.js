@@ -449,7 +449,7 @@ document.addEventListener("DOMContentLoaded", () => {
   ZM.on("pageChange", syncWindowButtons);
 
   if (window.isRustEngine()) {
-    document.getElementById("engine-txt").textContent = "ZM Core v3.5.4 \u00b7 Alt+1..7 Tabs \u00b7 Alt+Shift+Z Show/Hide";
+    document.getElementById("engine-txt").textContent = "ZM Core v3.6.0 \u00b7 Alt+1..7 Tabs \u00b7 Alt+Shift+Z Show/Hide";
     rustCall("set_close_to_tray", { enable: state.ui.closeToTray !== false });
     // FIX #147: re-apply saved window settings (Rust forgets them on every restart)
     if (state.ui.pinnedTop) rustCall("set_pin_top", { pinned: true });

@@ -1,6 +1,11 @@
-ZM CORE 3.5.4 - WHAT'S NEW
+ZM CORE 3.6.0 - WHAT'S NEW
 
 Your games, clips, themes and settings are kept.
+
+NEW IN 3.6.0
+- Guide AI reads the wiki of your game and checks the names in its answers.
+- Guide AI: ask about a screenshot, save how far you are in each game, and mark wrong answers.
+- Guide AI: import a .txt file about how you play.
 
 NEW IN 3.5.4
 - The folder with your settings has a new name. Everything moves by itself on the first start.

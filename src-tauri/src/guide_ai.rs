@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::Window;
+use tauri::{AppHandle, Window};
 
 const NO_WIN: u32 = 0x0800_0000;
 const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
@@ -116,6 +116,7 @@ pub struct GuideChatMessage {
   pub text: String,
   pub meta: String,
   pub ts_sec: u64,
+  pub wrong: bool, // FIX #251: the player marked this answer as wrong
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -135,6 +136,26 @@ pub struct GuidePlayerProfile {
   pub rig_summary: String,
   pub playstyle_note: String,
   pub game_notes: HashMap<String, String>,
+  pub game_progress: HashMap<String, String>, // FIX #252: chapter, area or last boss per game
+  pub notes_name: String,                     // FIX #292: the imported text file
+  pub notes_chars: usize,
+}
+
+// FIX #251: one answer that was marked as wrong.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct WrongAnswer {
+  ts_sec: u64,
+  game: String,
+  question: String,
+  answer: String,
+  meta: String,
+}
+
+#[derive(Serialize, Clone)]
+pub struct WrongAnswerReply {
+  pub thread: GuideChatThread,
+  pub count: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -171,6 +192,7 @@ pub struct GuideWorkspacePayload {
   pub threads: Vec<GuideChatThread>,
   pub preloaded_games: Vec<PreloadedGameMeta>,
   pub key_status: GuideAiKeyStatus,
+  pub wrong_count: usize,
 }
 
 #[derive(Serialize, Clone)]
@@ -298,7 +320,7 @@ const PRELOADED_GAMES_DB: &[PreloadedGameEntry] = &[
     engine_tech: "Unreal Engine, DirectX 12/11, 60 FPS locked gameplay simulation, Riot Vanguard anti-cheat, Rollback Netcode.",
     saves_and_cfg: "Settings & Logs: %LOCALAPPDATA%\\Lion\\Saved\\Config\\WindowsClient\\ (or %LOCALAPPDATA%\\2XKO\\Saved\\).",
     known_fixes: "ZM Core Auto-Clip & Smooth Alt-Tab: set Display Mode in 2XKO Video Settings to Borderless Windowed (Exclusive Fullscreen blocks GDI combo OCR). Controller double-input or PS5 DualSense issues: close Steam in the background (or disable Steam Desktop Configuration) so 2XKO's native RawInput/XInput driver reads your stick/pad once. Micro-rollback stutter: use Ethernet or disable Wi-Fi background scanning, and ensure gameplay hits solid 60 FPS.",
-    mechanics_primer: "2v2 Tag Fighter with L / M / H / S1 / S2 / Tag (T) buttons (no motion quarter-circles required). Pick a Fuse pre-match (e.g., Double Down for DHC supers, 2X Assist for double assist calls, Freestyle for double handshake tags, Fury/Juggernaut). Defensive tools: retreating guard, Pushblock, Parry, and Dynamic Save (combo breaker).",
+    mechanics_primer: "2v2 Tag Fighter with L / M / H / S1 / S2 / Tag (T) buttons (no motion quarter-circles required). Pick a Fuse pre-match (e.g., Double Down for DHC supers, 2X Assist for double assist calls, Freestyle for double handshake tags, Juggernaut or Sidekick to focus on one champion). Defensive tools: retreating guard, Pushblock, Parry, and Dynamic Save (combo breaker).",
   },
   PreloadedGameEntry {
     title: "Legends of Runeterra",
@@ -1339,7 +1361,7 @@ fn gather_grounded_rag_context(
 
   // Layer 2: Check 7-Day Disk Cache before live network RAG
   let cache_key = format!(
-    "v2|{}|{}|{}",
+    "v3|{}|{}|{}",
     norm_tokens(game_title),
     if is_tech { "tech" } else { "guide" },
     norm_tokens(question).chars().take(90).collect::<String>()
@@ -1382,12 +1404,21 @@ fn gather_grounded_rag_context(
     None
   };
 
+  // FIX #249: the wiki of the game is asked directly. Technical questions go to PCGamingWiki instead.
+  let h_wiki = if is_tech || game_title.is_empty() {
+    None
+  } else {
+    let (game, asked) = (game_title.to_string(), question.to_string());
+    Some(std::thread::spawn(move || fetch_wiki_passages(&game, &asked)))
+  };
+
   let gt2 = game_title.to_string();
   let q2 = question.to_string();
   let h_web = std::thread::spawn(move || fetch_web_guide_snippets(&gt2, &q2, is_tech));
 
   let pcgw_txt = h_pcgw.and_then(|h| h.join().ok()).unwrap_or_default();
   let web_txt = h_web.join().unwrap_or_default();
+  let wiki_txt = h_wiki.and_then(|h| h.join().ok()).unwrap_or_default();
 
   let mut live_parts: Vec<String> = Vec::new();
   let mut live_tags: Vec<&str> = Vec::new();
@@ -1396,6 +1427,11 @@ fn gather_grounded_rag_context(
     sources.push("PCGamingWiki".into());
     live_tags.push("PCGamingWiki");
     live_parts.push(format!("[LIVE PCGAMINGWIKI TECHNICAL DATA]\n{}", pcgw_txt));
+  }
+  if !wiki_txt.is_empty() {
+    sources.push("Game Wiki".into());
+    live_tags.push("Game Wiki");
+    live_parts.push(format!("[PAGES FROM THE WIKI OF THIS GAME]\n{}", wiki_txt));
   }
   if !web_txt.is_empty() {
     sources.push("Live Guide Search".into());
@@ -1429,6 +1465,318 @@ fn gather_grounded_rag_context(
   }
 
   (sections.join("\n\n"), sources)
+}
+
+// ======================= FIX #249: GAME WIKIS =======================
+
+// Only for games whose wiki has another name than the game.
+fn known_wiki_api(title: &str) -> Option<&'static str> {
+  Some(match title {
+    "Sekiro: Shadows Die Twice" => "https://sekiro-shadows-die-twice.fandom.com/api.php",
+    "Dark Souls III" => "https://darksouls.fandom.com/api.php",
+    "Armored Core VI: Fires of Rubicon" => "https://armoredcore.fandom.com/api.php",
+    "League of Legends" | "Teamfight Tactics" => "https://wiki.leagueoflegends.com/api.php",
+    "Legends of Runeterra" => "https://leagueoflegends.fandom.com/api.php",
+    "Counter-Strike 2" => "https://counterstrike.fandom.com/api.php",
+    "Cyberpunk 2077" => "https://cyberpunk.fandom.com/api.php",
+    "The Legend of Zelda: Ocarina of Time" => "https://zelda.fandom.com/api.php",
+    "Baldur's Gate 3" => "https://bg3.wiki/w/api.php",
+    "Red Dead Redemption 2" => "https://reddead.fandom.com/api.php",
+    "The Witcher 3: Wild Hunt" => "https://witcher.fandom.com/api.php",
+    "Monster Hunter Wilds" => "https://monsterhunter.fandom.com/api.php",
+    "Hades II" => "https://hades.fandom.com/api.php",
+    t if t.starts_with("God of War") => "https://godofwar.fandom.com/api.php",
+    _ => return None,
+  })
+}
+
+// The addresses to try. "true" means the wiki must first prove that it is about this game.
+fn wiki_candidates(game: &str) -> Vec<(String, bool)> {
+  if let Some(api) = known_wiki_api(game) {
+    return vec![(api.to_string(), false)];
+  }
+  let words = norm_tokens(game);
+  let (compact, dashed) = (words.replace(' ', ""), words.replace(' ', "-"));
+  if compact.len() < 3 || dashed.len() > 60 || !dashed.is_ascii() {
+    return Vec::new();
+  }
+  let mut list = vec![
+    (format!("https://{}.fandom.com/api.php", dashed), true),
+    (format!("https://{}.wiki.gg/api.php", compact), true),
+  ];
+  if compact != dashed {
+    list.push((format!("https://{}.fandom.com/api.php", compact), true));
+  }
+  list
+}
+
+// Keeps the words that name something: "How do I beat Malenia?" becomes "malenia".
+fn wiki_search_words(question: &str, game: &str) -> Vec<String> {
+  const SKIP: &[&str] = &[
+    "the", "how", "why", "what", "where", "when", "who", "which", "for", "and", "with", "game", "does", "can",
+    "you", "get", "are", "this", "that", "from", "should", "would", "could", "have", "has", "need", "want", "give",
+    "tell", "about", "best", "good", "beat", "kill", "defeat", "fight", "find", "use", "make", "build", "boss",
+    "guide", "tips", "tip", "help", "next", "step", "spoiler", "free", "after", "before", "location", "located",
+    "against", "into", "there", "his", "her", "its", "please",
+  ];
+  let game_words = norm_tokens(game);
+  norm_tokens(question)
+    .split_whitespace()
+    .filter(|w| w.chars().count() >= 3 && !SKIP.contains(w) && !game_words.split(' ').any(|g| g == *w))
+    .take(6)
+    .map(|w| w.to_string())
+    .collect()
+}
+
+// Returns the best two page titles.
+fn search_wiki(api: &str, game: &str, must_match: bool, query: &str) -> Option<Vec<String>> {
+  let address = format!(
+    "{}?action=query&meta=siteinfo&siprop=general&list=search&srlimit=5&srprop=&srsearch={}&format=json",
+    api,
+    url_encode_simple(query)
+  );
+  let raw = secure_curl_get(&address, 6, 512 * 1024, 2, GUIDE_RAG_UA).ok()?;
+  let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+  let site = norm_tokens(v.pointer("/query/general/sitename").and_then(|x| x.as_str()).unwrap_or(""));
+  if must_match && !site.contains(&norm_tokens(game)) {
+    return None;
+  }
+  let mut titles: Vec<String> = v
+    .pointer("/query/search")?
+    .as_array()?
+    .iter()
+    .filter_map(|x| x.get("title").and_then(|t| t.as_str()).map(|t| t.to_string()))
+    .collect();
+  // A page that has the searched name in its title comes first.
+  titles.sort_by_key(|t| {
+    let title = format!(" {} ", norm_tokens(t));
+    std::cmp::Reverse(query.split(' ').filter(|w| title.contains(&format!(" {} ", w))).count())
+  });
+  titles.truncate(2);
+  if titles.is_empty() { None } else { Some(titles) }
+}
+
+fn read_wiki_page(api: &str, title: &str, words: &[String]) -> Option<String> {
+  let address = format!(
+    "{}?action=parse&prop=text&redirects=1&disablelimitreport=1&format=json&page={}",
+    api,
+    url_encode_simple(title)
+  );
+  let raw = secure_curl_get(&address, 8, 4 * 1024 * 1024, 2, GUIDE_RAG_UA).ok()?;
+  let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+  let body = best_page_passages(v.pointer("/parse/text/*")?.as_str()?, words);
+  if body.len() < 40 {
+    return None;
+  }
+  let host = url::Url::parse(api).ok()?.host_str()?.to_string();
+  Some(format!("[{} - {}] {}", host, title, body))
+}
+
+fn fetch_wiki_passages(game: &str, question: &str) -> String {
+  let words = wiki_search_words(question, game);
+  if words.is_empty() {
+    return String::new();
+  }
+  let mut queries = vec![words.join(" ")];
+  if words.len() > 1 {
+    // Wikis want every word on the page, so the longest word alone is the second try.
+    if let Some(longest) = words.iter().max_by_key(|w| w.len()) {
+      queries.push(longest.clone());
+    }
+  }
+  for query in queries {
+    let searches: Vec<_> = wiki_candidates(game)
+      .into_iter()
+      .map(|(api, must_match)| {
+        let (game, query) = (game.to_string(), query.clone());
+        std::thread::spawn(move || search_wiki(&api, &game, must_match, &query).map(|titles| (api, titles)))
+      })
+      .collect();
+    let Some((api, titles)) = searches.into_iter().find_map(|h| h.join().ok().flatten()) else { continue; };
+    let pages: Vec<_> = titles
+      .into_iter()
+      .map(|title| {
+        let (api, words) = (api.clone(), words.clone());
+        std::thread::spawn(move || read_wiki_page(&api, &title, &words))
+      })
+      .collect();
+    let text = pages.into_iter().filter_map(|h| h.join().ok().flatten()).collect::<Vec<_>>().join("\n");
+    if !text.is_empty() {
+      return text;
+    }
+  }
+  String::new()
+}
+
+// ======================= FIX #250: NAME CHECK =======================
+
+fn note_unconfirmed_name(run: &mut Vec<&str>, known: &str, found: &mut Vec<String>) {
+  const LINKS: &[&str] = &["of", "the", "and"];
+  const COMMON: &[&str] = &[
+    "windows", "nvidia", "amd", "intel", "control", "panel", "device", "manager", "steam", "settings", "graphics",
+    "directx", "game", "mode", "step", "tip", "tips", "quick", "early", "late", "final", "key", "best", "option",
+    "phase", "boss", "build", "stats", "what", "how", "why", "when", "where", "to", "do", "the", "of", "and", "you",
+    "your", "note", "important", "general", "advice", "summary", "next", "steps", "first", "second", "third",
+  ];
+  while run.last().map(|w| LINKS.contains(w)).unwrap_or(false) {
+    run.pop();
+  }
+  let words = std::mem::take(run);
+  let is_known = |part: &[&str]| {
+    let name = norm_tokens(&part.join(" "));
+    !name.is_empty() && known.contains(&format!(" {} ", name))
+  };
+  let capitals = words.iter().filter(|w| !LINKS.contains(w)).count();
+  let all_common = words.iter().all(|w| COMMON.contains(&w.to_lowercase().as_str()));
+  // The first word can simply be the start of the sentence, as in "Equip Rivers of Blood".
+  if capitals < 2 || all_common || is_known(&words) || is_known(&words[1..]) {
+    return;
+  }
+  let name = words.join(" ");
+  if found.len() < 8 && !found.contains(&name) {
+    found.push(name);
+  }
+}
+
+// Names of two or more words that appear nowhere in the reference text.
+fn unconfirmed_names(answer: &str, known: &str) -> Vec<String> {
+  let known = format!(" {} ", norm_tokens(known));
+  let mut found = Vec::new();
+  for line in answer.lines() {
+    let mut run: Vec<&str> = Vec::new();
+    for word in line.split_whitespace() {
+      let core = word.trim_matches(|c: char| !c.is_alphanumeric());
+      if word.starts_with(|c: char| !c.is_alphanumeric()) {
+        note_unconfirmed_name(&mut run, &known, &mut found);
+      }
+      let capital = core.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+      if capital || (!run.is_empty() && matches!(core, "of" | "the" | "and")) {
+        run.push(core);
+      } else {
+        note_unconfirmed_name(&mut run, &known, &mut found);
+      }
+      if word.ends_with(|c: char| !c.is_alphanumeric()) {
+        note_unconfirmed_name(&mut run, &known, &mut found);
+      }
+    }
+    note_unconfirmed_name(&mut run, &known, &mut found);
+  }
+  found
+}
+
+// ======================= FIX #251: WRONG ANSWERS =======================
+
+fn wrong_answers_path() -> PathBuf {
+  appdata_zmcore_dir().join("guide_wrong_answers.json")
+}
+
+fn read_wrong_answers() -> Vec<WrongAnswer> {
+  std::fs::read_to_string(wrong_answers_path())
+    .ok()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_default()
+}
+
+// ======================= FIX #292: IMPORTED NOTES =======================
+
+const MAX_NOTES_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_NOTES_IN_PROMPT: usize = 3500;
+
+fn notes_path() -> PathBuf {
+  appdata_zmcore_dir().join("guide_player_notes.txt")
+}
+
+// Reads UTF-8 and the "Unicode" format of older Notepad versions.
+fn decode_text_file(bytes: &[u8]) -> Result<String, String> {
+  let text = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+    let units: Vec<u16> = rest.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    String::from_utf16_lossy(&units)
+  } else {
+    let rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match std::str::from_utf8(rest) {
+      Ok(text) => text.to_string(),
+      Err(_) => return Err("This file has an old text format. In Notepad, use Save As with UTF-8, then import it again.".into()),
+    }
+  };
+  if text.trim().is_empty() {
+    return Err("This file is empty.".into());
+  }
+  Ok(text.replace("\r\n", "\n"))
+}
+
+fn note_blocks(text: &str) -> Vec<String> {
+  let mut blocks = Vec::new();
+  let mut block = String::new();
+  for line in text.lines() {
+    for part in line.trim_end().chars().collect::<Vec<_>>().chunks(700) {
+      block.extend(part);
+      block.push('\n');
+      if block.chars().count() >= 700 {
+        blocks.push(std::mem::take(&mut block));
+      }
+    }
+    if line.trim().is_empty() && block.chars().count() >= 200 {
+      blocks.push(std::mem::take(&mut block));
+    }
+  }
+  if !block.trim().is_empty() {
+    blocks.push(block);
+  }
+  blocks
+}
+
+// A short file is used completely. From a long one: the start, and the parts that fit the question.
+fn pick_notes(text: &str, asked: &str) -> String {
+  if text.chars().count() <= MAX_NOTES_IN_PROMPT {
+    return text.trim().to_string();
+  }
+  let blocks = note_blocks(text);
+  let Some(start) = blocks.first() else { return String::new(); };
+  let asked = norm_tokens(asked);
+  let words: Vec<&str> = asked.split_whitespace().filter(|w| w.chars().count() >= 4).collect();
+  let mut scored: Vec<(usize, usize)> = blocks
+    .iter()
+    .enumerate()
+    .skip(1)
+    .map(|(i, b)| {
+      let block = format!(" {} ", norm_tokens(b));
+      (words.iter().filter(|w| block.contains(&format!(" {} ", w))).count(), i)
+    })
+    .filter(|s| s.0 > 0)
+    .collect();
+  scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+  let mut size = start.chars().count();
+  let mut picked = vec![0usize];
+  for (_, i) in scored {
+    let len = blocks[i].chars().count();
+    if size + len <= MAX_NOTES_IN_PROMPT {
+      size += len;
+      picked.push(i);
+    }
+  }
+  picked.sort_unstable();
+  picked.iter().map(|&i| blocks[i].trim()).collect::<Vec<_>>().join("\n...\n")
+}
+
+// ======================= FIX #252 / #253: PROGRESS AND SCREENSHOT =======================
+
+fn progress_rule(progress: Option<&String>, allow_spoilers: bool) -> String {
+  let Some(reached) = progress.filter(|p| !p.trim().is_empty()) else { return String::new(); };
+  let limit = if allow_spoilers {
+    "Do not recommend gear, skills or areas that the player cannot reach yet."
+  } else {
+    "Do not name bosses, areas, characters, gear or story events that come later. If the answer needs one, only say that it comes later."
+  };
+  format!("\nPLAYER PROGRESS: The player has reached: {}. {}", reached, limit)
+}
+
+fn clean_picture(raw: &str) -> Result<String, String> {
+  let data = raw.strip_prefix("data:image/jpeg;base64,").ok_or("The screenshot has a wrong format.")?;
+  let valid = data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+  if data.is_empty() || data.len() > 4_000_000 || !valid {
+    return Err("The screenshot is too large or damaged.".into());
+  }
+  Ok(data.to_string())
 }
 
 // ======================= MULTI-TURN AI PROVIDERS =======================
@@ -1486,13 +1834,16 @@ fn call_openai_compat_chat(
   bearer: Option<&str>,
   extra: &[(&str, &str)],
   max_sec: u32,
+  image: Option<&str>,
 ) -> Result<String, String> {
-  let body = serde_json::json!({
-    "model": model,
-    "messages": build_openai_messages(sys_prompt, history, final_user_prompt),
-    "temperature": 0.25
-  })
-  .to_string();
+  let mut messages = build_openai_messages(sys_prompt, history, final_user_prompt);
+  if let (Some(data), Some(last)) = (image, messages.last_mut()) {
+    last["content"] = serde_json::json!([
+      { "type": "text", "text": final_user_prompt },
+      { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{}", data) } }
+    ]);
+  }
+  let body = serde_json::json!({ "model": model, "messages": messages, "temperature": 0.25 }).to_string();
 
   let mut hdrs: Vec<(&str, &str)> = Vec::with_capacity(extra.len() + 1);
   let auth_val = bearer
@@ -1556,6 +1907,7 @@ fn call_gemini_chat(
   sys_prompt: &str,
   history: &[GuideChatMessage],
   final_user_prompt: &str,
+  image: Option<&str>,
 ) -> Result<String, String> {
   let clean_key = sanitize_api_key(api_key);
   if clean_key.is_empty() {
@@ -1570,9 +1922,15 @@ fn call_gemini_chat(
   if model.starts_with("gemini-3.8") {
     gen_cfg["thinkingConfig"] = serde_json::json!({ "thinkingLevel": "low" });
   }
+  let mut contents = build_gemini_contents(history, final_user_prompt);
+  if let (Some(data), Some(last)) = (image, contents.last_mut()) {
+    if let Some(parts) = last["parts"].as_array_mut() {
+      parts.push(serde_json::json!({ "inline_data": { "mime_type": "image/jpeg", "data": data } }));
+    }
+  }
   let body = serde_json::json!({
     "system_instruction": { "parts": [{ "text": sys_prompt }] },
-    "contents": build_gemini_contents(history, final_user_prompt),
+    "contents": contents,
     "generationConfig": gen_cfg
   })
   .to_string();
@@ -1695,6 +2053,81 @@ fn try_local_ollama_chat(
   Some((format!("Local Ollama ({})", model), ans))
 }
 
+// Tries the free models one after another and returns (model, answer). Pictures only go to models that can see them.
+fn ask_best_model(
+  keys: &GuideAiKeys,
+  sys_prompt: &str,
+  history: &[GuideChatMessage],
+  prompt: &str,
+  image: Option<&str>,
+  tried: &mut Vec<String>,
+  last_err: &mut String,
+) -> Option<(String, String)> {
+  let start = std::time::Instant::now();
+  let in_time = || start.elapsed().as_secs() < 75;
+
+  if !keys.gemini_key.is_empty() {
+    for (model, label) in [
+      ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+      ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+      ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+    ] {
+      if !in_time() { break; }
+      tried.push(label.into());
+      match call_gemini_chat(&keys.gemini_key, model, sys_prompt, history, prompt, image) {
+        Ok(answer) => return Some((label.into(), answer)),
+        Err(e) => *last_err = format!("{}: {}", label, e),
+      }
+    }
+  }
+
+  if image.is_none() && !keys.groq_key.is_empty() {
+    for (model, label) in [
+      ("openai/gpt-oss-120b", "Groq GPT-OSS 120B"),
+      ("openai/gpt-oss-20b", "Groq GPT-OSS 20B"),
+      ("qwen/qwen3.8-27b", "Groq Qwen 3.8 27B"),
+    ] {
+      if !in_time() { break; }
+      tried.push(label.into());
+      match call_openai_compat_chat(
+        "https://api.groq.com/openai/v1/chat/completions",
+        model, sys_prompt, history, prompt, Some(&keys.groq_key), &[], 20, None,
+      ) {
+        Ok(answer) => return Some((label.into(), answer)),
+        Err(e) => *last_err = format!("{}: {}", label, e),
+      }
+    }
+  }
+
+  if !keys.openrouter_key.is_empty() {
+    let extra = [
+      ("HTTP-Referer", "https://github.com/NOT-HashCloud/ZM-CORE"),
+      ("X-Title", "ZM Core Guide AI"),
+    ];
+    for (model, label) in [
+      ("openrouter/free", "OpenRouter Auto Free"),
+      ("google/gemma-4-26b-a4b-it:free", "OpenRouter Gemma 4 Free"),
+    ] {
+      if !in_time() { break; }
+      tried.push(label.into());
+      match call_openai_compat_chat(
+        "https://openrouter.ai/api/v1/chat/completions",
+        model, sys_prompt, history, prompt, Some(&keys.openrouter_key), &extra, 24, image,
+      ) {
+        Ok(answer) => return Some((label.into(), answer)),
+        Err(e) => *last_err = format!("{}: {}", label, e),
+      }
+    }
+  }
+
+  if image.is_some() {
+    return None;
+  }
+  let local = try_local_ollama_chat(sys_prompt, history, prompt)?;
+  tried.push(local.0.clone());
+  Some(local)
+}
+
 // ======================= TAURI COMMANDS =======================
 
 #[tauri::command]
@@ -1773,6 +2206,7 @@ pub async fn load_guide_ai_workspace(window: Window) -> Result<GuideWorkspacePay
       threads: disk.threads,
       preloaded_games,
       key_status,
+      wrong_count: read_wrong_answers().len(),
     }
   })
   .await
@@ -1787,6 +2221,7 @@ pub async fn save_guide_player_memory(
   playstyle_note: String,
   game_name: String,
   game_note: String,
+  game_progress: Option<String>,
 ) -> Result<GuidePlayerProfile, String> {
   assert_trusted_window(&window)?;
   tauri::async_runtime::spawn_blocking(move || -> Result<GuidePlayerProfile, String> {
@@ -1813,6 +2248,14 @@ pub async fn save_guide_player_memory(
         .map(|e| e.title.to_string())
         .unwrap_or(clean_game);
       let note_trimmed: String = game_note.trim().chars().take(450).collect();
+      if let Some(progress) = game_progress {
+        let progress: String = progress.trim().chars().take(160).collect();
+        if progress.is_empty() {
+          disk.profile.game_progress.remove(&canonical);
+        } else {
+          disk.profile.game_progress.insert(canonical.clone(), progress);
+        }
+      }
       if note_trimmed.is_empty() {
         disk.profile.game_notes.remove(&canonical);
       } else {
@@ -1869,6 +2312,126 @@ pub async fn clear_guide_ai_thread(window: Window, thread_id: String) -> Result<
   .map_err(|e| e.to_string())?
 }
 
+// FIX #251: marks or unmarks one answer, and keeps the list of wrong answers up to date.
+#[tauri::command]
+pub async fn mark_guide_answer_wrong(
+  window: Window,
+  thread_id: String,
+  ts_sec: u64,
+  wrong: bool,
+) -> Result<WrongAnswerReply, String> {
+  assert_main_window(&window)?;
+  tauri::async_runtime::spawn_blocking(move || -> Result<WrongAnswerReply, String> {
+    let _cg = match CHATS_LOCK.lock() {
+      Ok(g) => g,
+      Err(p) => p.into_inner(),
+    };
+    let mut disk = load_chats_disk_unlocked();
+    let thread = disk.threads.iter_mut().find(|t| t.id == thread_id).ok_or("This chat was not found.")?;
+    let at = thread
+      .messages
+      .iter()
+      .position(|m| m.role == "bot" && m.ts_sec == ts_sec)
+      .ok_or("This answer was not found.")?;
+    thread.messages[at].wrong = wrong;
+    let answer = thread.messages[at].clone();
+    let question = thread.messages[..at]
+      .iter()
+      .rev()
+      .find(|m| m.role == "user")
+      .map(|m| m.text.clone())
+      .unwrap_or_default();
+    let changed = thread.clone();
+
+    let mut list = read_wrong_answers();
+    list.retain(|w| w.answer != answer.text);
+    if wrong {
+      list.push(WrongAnswer { ts_sec, game: changed.game.clone(), question, answer: answer.text, meta: answer.meta });
+    }
+    let extra = list.len().saturating_sub(200);
+    list.drain(0..extra);
+    write_json_atomic(&wrong_answers_path(), &list)?;
+    save_chats_disk_unlocked(&mut disk)?;
+    Ok(WrongAnswerReply { thread: changed, count: list.len() })
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_wrong_answers(app: AppHandle, window: Window) -> Result<String, String> {
+  assert_main_window(&window)?;
+  let owner = crate::vault_io::owner_hwnd_val(&app);
+  tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+    let list = read_wrong_answers();
+    if list.is_empty() {
+      return Err("No answer is marked as wrong.".into());
+    }
+    let filter = crate::vault_io::make_filter_wide(&[("Text file (*.txt)", "*.txt")]);
+    let dest = crate::vault_io::run_file_dialog_blocking(
+      owner, true, "Save Wrong Answers", "ZM_Core_Wrong_Answers.txt", "txt", filter,
+    );
+    if dest.is_empty() {
+      return Ok(dest);
+    }
+    let text: String = list
+      .iter()
+      .enumerate()
+      .map(|(i, w)| {
+        format!(
+          "=== {} | {} ===\r\nQUESTION: {}\r\nANSWER: {}\r\nMODEL AND SOURCES: {}\r\n\r\n",
+          i + 1, w.game, w.question, w.answer.replace('\n', "\r\n"), w.meta
+        )
+      })
+      .collect();
+    std::fs::write(&dest, text).map_err(|e| e.to_string())?;
+    Ok(dest)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+// FIX #292: imports a text file about the player. With remove, the imported file is deleted again.
+#[tauri::command]
+pub async fn import_guide_notes(app: AppHandle, window: Window, remove: bool) -> Result<GuidePlayerProfile, String> {
+  assert_main_window(&window)?;
+  let owner = crate::vault_io::owner_hwnd_val(&app);
+  tauri::async_runtime::spawn_blocking(move || -> Result<GuidePlayerProfile, String> {
+    let mut imported = (String::new(), 0usize);
+    let mut picked = String::new();
+    if !remove {
+      let filter = crate::vault_io::make_filter_wide(&[("Text files (*.txt;*.md)", "*.txt;*.md")]);
+      picked = crate::vault_io::run_file_dialog_blocking(owner, false, "Import a Text File for Guide AI", "", "txt", filter);
+      if !picked.is_empty() {
+        let size = std::fs::metadata(&picked).map_err(|e| e.to_string())?.len();
+        if size > MAX_NOTES_BYTES {
+          return Err("The file must be smaller than 2 MB.".into());
+        }
+        let text = decode_text_file(&std::fs::read(&picked).map_err(|e| e.to_string())?)?;
+        std::fs::write(notes_path(), &text).map_err(|e| e.to_string())?;
+        let name = Path::new(&picked).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        imported = (name, text.chars().count());
+      }
+    }
+    let _cg = match CHATS_LOCK.lock() {
+      Ok(g) => g,
+      Err(p) => p.into_inner(),
+    };
+    let mut disk = load_chats_disk_unlocked();
+    if remove {
+      let _ = std::fs::remove_file(notes_path());
+    }
+    if remove || !picked.is_empty() {
+      disk.profile.notes_name = imported.0;
+      disk.profile.notes_chars = imported.1;
+      save_chats_disk_unlocked(&mut disk)?;
+    }
+    Ok(disk.profile)
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn ask_guide_ai(
   window: Window,
@@ -1878,6 +2441,7 @@ pub async fn ask_guide_ai(
   allow_spoilers: bool,
   library_games: Option<Vec<String>>,
   keys: Option<GuideAiKeys>,
+  image: Option<String>,
 ) -> Result<GuideAiReply, String> {
   assert_trusted_window(&window)?;
   let raw_g: String = game_name.trim().chars().take(MAX_GAME_CHARS).collect();
@@ -1905,6 +2469,10 @@ pub async fn ask_guide_ai(
     .collect();
   let transient = keys.unwrap_or_default();
   let req_tid = thread_id.unwrap_or_default().trim().to_string();
+  let image = match image {
+    Some(raw) if !raw.is_empty() => Some(clean_picture(&raw)?),
+    _ => None,
+  };
 
   tauri::async_runtime::spawn_blocking(move || -> GuideAiReply {
     // 1. Load player memory & active thread history
@@ -1981,11 +2549,30 @@ pub async fn ask_guide_ai(
       mem_lines.push(format!("Games in Player's ZM Core Library: {}", sample.join(", ")));
     }
 
+    let notes_file = std::fs::read_to_string(notes_path()).unwrap_or_default();
+    let notes = pick_notes(&notes_file, &format!("{} {}", search_q, detected_game));
+    if !notes.is_empty() {
+      mem_lines.push(format!("Player's own notes, imported from a file:\n{}", notes));
+      sources_used.push("Your Notes".into());
+    }
+    if !detected_game.is_empty() {
+      for bad in read_wrong_answers().iter().rev().filter(|w| w.game == detected_game).take(2) {
+        mem_lines.push(format!(
+          "The player marked this earlier answer as WRONG, so do not repeat it. Question: {} Answer: {}",
+          bad.question.chars().take(160).collect::<String>(),
+          bad.answer.chars().take(300).collect::<String>()
+        ));
+      }
+    }
+
     let spoiler_rule = if allow_spoilers {
       "SPOILER POLICY: Spoilers are ALLOWED by the user. Give exact boss names, plot details, item locations, and full solutions."
     } else {
       "SPOILER POLICY: STRICTLY SPOILER-FREE. Answer ONLY the exact step, fix, or build question asked. NEVER reveal future bosses, story twists, endings, character deaths, or late-game surprises that the player has not mentioned yet. If asked what is in an area, name only the next required boss and offer to list the rest."
     };
+
+    let progress = profile_snap.game_progress.get(&detected_game);
+    let spoiler_rule = format!("{}{}", spoiler_rule, progress_rule(progress, allow_spoilers));
 
     let sys_prompt = format!(
       "You are ZM Core Guide AI v2, an expert, zero-fluff PC gaming & troubleshooting assistant.\n\
@@ -2016,7 +2603,7 @@ pub async fn ask_guide_ai(
 
     let prior_history: Vec<GuideChatMessage> = existing_thread_opt
       .as_ref()
-      .map(|t| t.messages.clone())
+      .map(|t| t.messages.iter().filter(|m| !m.wrong).cloned().collect())
       .unwrap_or_default();
 
     // 4. Execute Omni-Route Multi-Turn Waterfall
@@ -2026,95 +2613,17 @@ pub async fn ask_guide_ai(
     let or_key = pick_key(&transient.openrouter_key, &vault.user.openrouter_key, &vault.bundled.openrouter_key);
     let has_any_key = !gem_key.is_empty() || !groq_key.is_empty() || !or_key.is_empty();
 
-    let route_start = std::time::Instant::now();
+    let route_keys = GuideAiKeys { gemini_key: gem_key, groq_key, openrouter_key: or_key };
     let mut tried: Vec<String> = Vec::new();
     let mut last_err = String::new();
-    let mut winning_ans: Option<(String, String)> = None;
-
-    if !gem_key.is_empty() {
-      for (model_id, label) in [
-        ("gemini-3.8-flash", "Gemini 3.8 Flash"),
-        ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
-        ("gemini-2.5-flash", "Gemini 2.5 Flash"),
-      ] {
-        if route_start.elapsed().as_secs() >= 75 { break; }
-        tried.push(label.into());
-        match call_gemini_chat(&gem_key, model_id, &sys_prompt, &prior_history, &final_user_prompt) {
-          Ok(ans) => {
-            winning_ans = Some((label.into(), ans));
-            break;
-          }
-          Err(e) => last_err = format!("{}: {}", label, e),
-        }
-      }
-    }
-
-    if winning_ans.is_none() && !groq_key.is_empty() {
-      for (model_id, label) in [
-        ("openai/gpt-oss-120b", "Groq GPT-OSS 120B"),
-        ("openai/gpt-oss-20b", "Groq GPT-OSS 20B"),
-        ("qwen/qwen3.8-27b", "Groq Qwen 3.8 27B"),
-      ] {
-        if route_start.elapsed().as_secs() >= 75 { break; }
-        tried.push(label.into());
-        match call_openai_compat_chat(
-          "https://api.groq.com/openai/v1/chat/completions",
-          model_id,
-          &sys_prompt,
-          &prior_history,
-          &final_user_prompt,
-          Some(&groq_key),
-          &[],
-          20,
-        ) {
-          Ok(ans) => {
-            winning_ans = Some((label.into(), ans));
-            break;
-          }
-          Err(e) => last_err = format!("{}: {}", label, e),
-        }
-      }
-    }
-
-    if winning_ans.is_none() && !or_key.is_empty() {
-      let extra = [
-        ("HTTP-Referer", "https://github.com/NOT-HashCloud/ZM-CORE"),
-        ("X-Title", "ZM Core Guide AI"),
-      ];
-      for (model_id, label) in [
-        ("openrouter/free", "OpenRouter Auto Free"),
-        ("google/gemma-4-26b-a4b-it:free", "OpenRouter Gemma 4 Free"),
-      ] {
-        if route_start.elapsed().as_secs() >= 75 { break; }
-        tried.push(label.into());
-        match call_openai_compat_chat(
-          "https://openrouter.ai/api/v1/chat/completions",
-          model_id,
-          &sys_prompt,
-          &prior_history,
-          &final_user_prompt,
-          Some(&or_key),
-          &extra,
-          24,
-        ) {
-          Ok(ans) => {
-            winning_ans = Some((label.into(), ans));
-            break;
-          }
-          Err(e) => last_err = format!("{}: {}", label, e),
-        }
-      }
-    }
-
-    if winning_ans.is_none() {
-      if let Some((prov, ans)) = try_local_ollama_chat(&sys_prompt, &prior_history, &final_user_prompt) {
-        tried.push(prov.clone());
-        winning_ans = Some((prov, ans));
-      }
-    }
-
-    let Some((provider, answer)) = winning_ans else {
-      let err_msg = if !has_any_key {
+    let winning_ans = ask_best_model(
+      &route_keys, &sys_prompt, &prior_history, &final_user_prompt, image.as_deref(), &mut tried, &mut last_err,
+    );
+    let Some((provider, mut answer)) = winning_ans else {
+      let can_see = !route_keys.gemini_key.is_empty() || !route_keys.openrouter_key.is_empty();
+      let err_msg = if image.is_some() && !can_see {
+        "Screenshots need a free Gemini or OpenRouter key. Add one under API Keys.".to_string()
+      } else if !has_any_key {
         "Click 'API Keys' above and paste 1-3 free keys (Google AI Studio Gemini, Groq, or OpenRouter -- free with no credit card).".to_string()
       } else {
         format!(
@@ -2135,6 +2644,36 @@ pub async fn ask_guide_ai(
       };
     };
 
+    // FIX #250: names that are in none of the sources go back to the model once.
+    let mut names_tag = String::new();
+    if image.is_none() && !rag_block.is_empty() && !detected_game.is_empty() {
+      let asked_before: Vec<&str> = prior_history.iter().filter(|m| m.role == "user").map(|m| m.text.as_str()).collect();
+      let known = format!("{}\n{}\n{}\n{}", rag_block, sys_prompt, q, asked_before.join("\n"));
+      let unknown = unconfirmed_names(&answer, &known);
+      names_tag = " \u{b7} Names Checked".into();
+      if !unknown.is_empty() {
+        let fix_prompt = format!(
+          "This answer was written for a player of {}. These names are not in the reference data: {}.\n\
+           Rewrite the answer. If a name is an item, skill, boss, character or place, remove it or replace it with general advice \
+           and say that the exact name is not confirmed. If it is a heading, a menu name or ordinary words, keep it. \
+           Change nothing else. Keep the language and the format. Return only the answer.\n\n\
+           REFERENCE DATA:\n{}\n\nANSWER:\n{}",
+          detected_game,
+          unknown.join("; "),
+          rag_block.chars().take(5000).collect::<String>(),
+          answer
+        );
+        let (mut fix_tried, mut fix_err) = (Vec::new(), String::new());
+        let fixed = ask_best_model(
+          &route_keys, "You correct answers of a game guide.", &[], &fix_prompt, None, &mut fix_tried, &mut fix_err,
+        );
+        match fixed {
+          Some((_, text)) if text.chars().count() * 3 >= answer.chars().count() => answer = text,
+          _ => names_tag = format!(" \u{b7} Not confirmed: {}", unknown.join(", ")),
+        }
+      }
+    }
+
     // 5. Persist user turn + grounded AI reply into guide_chats.json
     let ts = now_sec();
     let user_meta = format!(
@@ -2142,6 +2681,7 @@ pub async fn ask_guide_ai(
       if detected_game.is_empty() { String::new() } else { format!("{} · ", detected_game) },
       if allow_spoilers { "Spoilers Allowed" } else { "Spoiler-Free" }
     );
+    let user_meta = if image.is_some() { format!("{} \u{b7} Screenshot", user_meta) } else { user_meta };
     let src_badge = if sources_used.is_empty() {
       String::new()
     } else {
@@ -2154,6 +2694,7 @@ pub async fn ask_guide_ai(
       if allow_spoilers { "Spoilers Allowed" } else { "Spoiler-Free" }
     );
 
+    let bot_meta = format!("{}{}", bot_meta, names_tag);
     // Show why a better model was skipped instead of hiding it.
     let bot_meta = if last_err.is_empty() {
       bot_meta
@@ -2181,6 +2722,10 @@ pub async fn ask_guide_ai(
         format!("{}: {}", detected_game, short_q)
       };
 
+      let turns = vec![
+        GuideChatMessage { role: "user".into(), text: q, meta: user_meta, ts_sec: ts, wrong: false },
+        GuideChatMessage { role: "bot".into(), text: answer.clone(), meta: bot_meta, ts_sec: ts, wrong: false },
+      ];
       let out_thread = if let Some(idx) = idx_opt {
         let t = &mut disk.threads[idx];
         if !detected_game.is_empty() {
@@ -2190,45 +2735,20 @@ pub async fn ask_guide_ai(
           t.title = auto_title;
         }
         t.updated_sec = ts;
-        t.messages.push(GuideChatMessage {
-          role: "user".into(),
-          text: q,
-          meta: user_meta,
-          ts_sec: ts,
-        });
-        t.messages.push(GuideChatMessage {
-          role: "bot".into(),
-          text: answer.clone(),
-          meta: bot_meta,
-          ts_sec: ts,
-        });
+        t.messages.extend(turns);
         t.clone()
       } else {
-        let new_id = format!("gt_{}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(1));
+        let new_id = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(1);
         let fresh = GuideChatThread {
-          id: new_id,
+          id: format!("gt_{}", new_id),
           title: auto_title,
           game: detected_game.clone(),
           updated_sec: ts,
-          messages: vec![
-            GuideChatMessage {
-              role: "user".into(),
-              text: q,
-              meta: user_meta,
-              ts_sec: ts,
-            },
-            GuideChatMessage {
-              role: "bot".into(),
-              text: answer.clone(),
-              meta: bot_meta,
-              ts_sec: ts,
-            },
-          ],
+          messages: turns,
         };
         disk.threads.insert(0, fresh.clone());
         fresh
       };
-
       let _ = save_chats_disk_unlocked(&mut disk);
       out_thread
     };
@@ -2247,4 +2767,51 @@ pub async fn ask_guide_ai(
   })
   .await
   .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn only_invented_names_are_reported() {
+    let known = "The boss drops Rivers of Blood near the lake.";
+    let answer = "Use **Rivers of Blood** first. Then look for the Moonlit Golden Sword, and open NVIDIA Control Panel.";
+    assert_eq!(unconfirmed_names(answer, known), vec!["Moonlit Golden Sword"]);
+    assert!(unconfirmed_names("Equip Rivers of Blood now.", known).is_empty());
+  }
+
+  #[test]
+  fn long_notes_are_cut_to_the_parts_that_fit() {
+    let filler = "Nothing special happened in this part of the diary today.\n".repeat(200);
+    let text = format!("I play with a controller.\n\n{}\nMy Bloodhound build uses dexterity.\n", filler);
+    let picked = pick_notes(&text, "Which stat for my bloodhound build?");
+    assert!(picked.contains("controller") && picked.contains("Bloodhound"));
+    assert!(picked.chars().count() < 4000);
+    assert_eq!(pick_notes("Short file.", "anything"), "Short file.");
+  }
+
+  #[test]
+  fn text_files_are_decoded() {
+    assert_eq!(decode_text_file(b"\xEF\xBB\xBFhello").unwrap(), "hello");
+    assert_eq!(decode_text_file(&[0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap(), "hi");
+    assert!(decode_text_file(b"  ").is_err());
+    assert!(decode_text_file(&[0xC7, 0xE1, 0x20]).is_err());
+  }
+
+  #[test]
+  fn the_wiki_search_uses_the_important_words() {
+    assert_eq!(wiki_search_words("How do I beat Malenia in Elden Ring?", "Elden Ring"), vec!["malenia"]);
+    assert!(wiki_candidates("Black Myth: Wukong").iter().any(|c| c.0 == "https://blackmythwukong.fandom.com/api.php"));
+    assert_eq!(wiki_candidates("Dark Souls III").len(), 1);
+  }
+
+  #[test]
+  fn old_profiles_and_bad_pictures_are_handled() {
+    let old: GuidePlayerProfile = serde_json::from_str(r#"{"player_name":"A","game_notes":{"X":"y"}}"#).unwrap();
+    assert!(old.game_progress.is_empty() && old.game_notes.len() == 1);
+    assert!(clean_picture("data:image/jpeg;base64,AAAA").is_ok());
+    assert!(clean_picture("file:///C:/x.jpg").is_err());
+    assert!(progress_rule(None, false).is_empty());
+  }
 }
