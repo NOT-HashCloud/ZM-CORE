@@ -1,6 +1,9 @@
-ZM CORE 3.6.1 - WHAT'S NEW
+ZM CORE 3.6.2 - WHAT'S NEW
 
 Your games, clips, themes and settings are kept.
+
+NEW IN 3.6.2
+- Guide AI: headings stay as they are, and busy models are skipped.
 
 NEW IN 3.6.1
 - Guide AI: real names stay in the answer, slow models are skipped, and answers are easier to read.

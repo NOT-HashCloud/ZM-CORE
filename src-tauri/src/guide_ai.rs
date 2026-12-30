@@ -1699,11 +1699,46 @@ fn note_unconfirmed_name(run: &mut Vec<&str>, known: &str, found: &mut Vec<Strin
   }
 }
 
+// FIX #296: "**Stagger Lock:** Use heavy weapons" starts with a heading, not with the name of an item.
+// A heading with at least two unusual words, such as "Rivers of Blood:", is still checked.
+fn without_heading(line: &str) -> &str {
+  const GUIDE_WORDS: &[&str] = &[
+    "the", "and", "for", "with", "your", "her", "his", "its", "from", "when", "how", "why", "what", "not", "use", "using",
+    "stagger", "staggering", "lock", "heavy", "light", "advantage", "punish", "punishing", "recovery", "avoid", "avoiding",
+    "slow", "fast", "spell", "spells", "aows", "skill", "skills", "attack", "attacks", "phase", "opening", "openings",
+    "handling", "exploit", "greed", "greedy", "option", "distance", "shield", "block", "blocking", "strategy", "strategies",
+    "tactics", "tip", "tips", "preparation", "recommended", "gear", "weapon", "weapons", "armor", "build", "builds", "stats",
+    "level", "levels", "summon", "summons", "summoning", "spirit", "spirits", "location", "rewards", "reward", "weakness",
+    "weaknesses", "damage", "status", "effects", "effect", "bleed", "frost", "poison", "rot", "fire", "magic", "holy",
+    "lightning", "jump", "jumping", "dodge", "dodging", "roll", "rolling", "timing", "positioning", "safe", "windows",
+    "window", "key", "core", "general", "early", "late", "game", "boss", "fight", "final", "quick", "summary", "steps",
+    "step", "next", "best", "good", "important", "notes", "note", "keep", "stay", "patient", "patience", "aggressive",
+    "defensive", "offensive", "close", "range", "ranged", "melee", "healing", "heal", "health", "stamina", "control",
+    "crowd", "mechanics", "mechanic", "basics", "basic", "advanced", "common", "mistakes", "mistake", "settings",
+  ];
+  let is_title = line.trim_start().starts_with('#');
+  let text = line.trim_start_matches(|c: char| {
+    c.is_whitespace() || c.is_ascii_digit() || matches!(c, '.' | '-' | '*' | '#' | '\u{2022}')
+  });
+  let (heading, rest) = if is_title {
+    (text, "")
+  } else {
+    match text.split_once(':') {
+      Some(parts) if parts.0.split_whitespace().count() <= 8 => parts,
+      _ => return line,
+    }
+  };
+  let words = norm_tokens(heading);
+  let unusual = words.split_whitespace().filter(|w| w.chars().count() > 2 && !GUIDE_WORDS.contains(w)).count();
+  if unusual >= 2 { line } else { rest }
+}
+
 // Names of two or more words that appear nowhere in the reference text.
 fn unconfirmed_names(answer: &str, known: &str) -> Vec<String> {
   let known = format!(" {} ", norm_tokens(known));
   let mut found = Vec::new();
   for line in answer.lines() {
+    let line = without_heading(line);
     let mut run: Vec<&str> = Vec::new();
     for word in line.split_whitespace() {
       let core = word.trim_matches(|c: char| !c.is_alphanumeric());
@@ -2173,7 +2208,7 @@ fn try_local_ollama_chat(
   Some((format!("Local Ollama ({})", model), ans))
 }
 
-// FIX #294: a model that did not answer in time is left out for 10 minutes.
+// FIX #294/#296: a model that is too slow or too busy is left out for 10 minutes.
 const MODEL_PAUSE: Duration = Duration::from_secs(10 * 60);
 static PAUSED_MODELS: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
 
@@ -2189,14 +2224,16 @@ fn is_paused(label: &str) -> bool {
 }
 
 fn model_failed(label: &str, error: &str) -> String {
-  if !error.contains("(28)") && !error.contains("timed out") {
+  let slow = error.contains("(28)") || error.contains("timed out");
+  let busy = error.contains("high demand") || error.contains("overloaded");
+  if !slow && !busy {
     return format!("{}: {}", label, error);
   }
   if let Ok(mut list) = PAUSED_MODELS.lock() {
     list.retain(|m| m.0 != label);
     list.push((label.to_string(), std::time::Instant::now()));
   }
-  format!("{}, which was too slow", label)
+  format!("{}, which was too {}", label, if slow { "slow" } else { "busy" })
 }
 
 // Tries the free models one after another and returns (model, answer). Pictures only go to models that can see them.
@@ -2958,6 +2995,20 @@ mod tests {
     assert!(picked.contains("strategy"));
     assert!(wiki_intent("hello").is_empty());
     assert!(known_wiki_api("Ghost of Tsushima").is_some());
+  }
+
+  #[test]
+  fn headings_are_not_item_names() {
+    let answer = "* **Stagger Lock:** Hit her often.\n### The Heavy Advantage\n1. **Avoid Slow Spells/AoWs:** They take long.";
+    assert!(unconfirmed_names(answer, "nothing").is_empty());
+    assert_eq!(unconfirmed_names("* **Moonlit Golden Sword:** Drops in a cave.", "nothing"), vec!["Moonlit Golden Sword"]);
+    assert_eq!(unconfirmed_names("Punish Recovery: use the Moonlit Golden Sword.", "nothing"), vec!["Moonlit Golden Sword"]);
+  }
+
+  #[test]
+  fn busy_models_are_paused() {
+    let note = model_failed("OpenRouter Auto Free", "This model is currently experiencing high demand.");
+    assert!(note.contains("too busy") && is_paused("OpenRouter Auto Free"));
   }
 
   #[test]
