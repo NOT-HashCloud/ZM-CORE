@@ -22,6 +22,7 @@ const FILE_ATTRIBUTE_NORMAL_VAL: u32 = 0x0000_0080;
 const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
 const EVENT_MODIFY_STATE_ACCESS: u32 = 0x0002;
 const ERROR_ALREADY_EXISTS_CODE: u32 = 183;
+const ERROR_ACCESS_DENIED_CODE: u32 = 5;
 
 const HW_BRIDGE_TASK_NAME: &str = "ZMCore_HwBridge";
 const HW_BRIDGE_MUTEX_NAME: &str = "Local\\ZMCore.HwBridgeSingle";
@@ -52,6 +53,12 @@ extern "system" {
   fn RegOpenKeyExW(h_key: isize, sub_key: *const u16, options: u32, sam: u32, phk: *mut isize) -> i32;
   fn RegQueryValueExW(h_key: isize, val_name: *const u16, res: *const u32, lp_type: *mut u32, lp_data: *mut u8, lpcb_data: *mut u32) -> i32;
   fn RegCloseKey(h_key: isize) -> i32;
+  fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+    sddl: *const u16,
+    rev: u32,
+    sd: *mut *mut c_void,
+    sd_size: *mut u32,
+  ) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -71,6 +78,7 @@ extern "system" {
   fn SetEvent(h_event: *mut c_void) -> i32;
   fn ResetEvent(h_event: *mut c_void) -> i32;
   fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+  fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
 }
 #[link(name = "user32")]
 extern "system" {
@@ -593,10 +601,11 @@ fn lenovo_read_mode() -> Option<u32> {
   run_powershell(script).ok()?.parse::<u32>().ok()
 }
 
+// FIX #308: check instant Lenovo driver registry keys first instead of spawning a cold powershell.exe
 fn lenovo_has_driver() -> bool {
-  lenovo_read_mode().is_some()
-    || !reg_read_hklm_str(r"SYSTEM\CurrentControlSet\Services\AcpiVPC", "ImagePath").is_empty()
+  !reg_read_hklm_str(r"SYSTEM\CurrentControlSet\Services\AcpiVPC", "ImagePath").is_empty()
     || !reg_read_hklm_str(r"SYSTEM\CurrentControlSet\Services\EnergyDrv", "ImagePath").is_empty()
+    || lenovo_read_mode().is_some()
 }
 
 // FIX #262: warm persistent PowerShell CIM pipe inside --hw-bridge so Lenovo CPU/GPU temps read in <5ms with 0 process-spawn churn
@@ -635,13 +644,13 @@ impl LenovoWarmWorker {
     Some(Self { child, stdin, stdout })
   }
 
-  fn sample(&mut self) -> (Option<u32>, Option<u32>, String) {
+  fn sample(&mut self) -> Option<(Option<u32>, Option<u32>, String)> {
     if self.stdin.write_all(b"S\n").is_err() || self.stdin.flush().is_err() {
-      return (None, None, String::new());
+      return None;
     }
     let mut line = String::new();
     if self.stdout.read_line(&mut line).unwrap_or(0) == 0 {
-      return (None, None, String::new());
+      return None;
     }
     let mut parts = line.trim().split(',');
     let cpu = parts.next().and_then(|s| s.parse::<u32>().ok()).filter(|&v| (18..=118).contains(&v));
@@ -652,7 +661,7 @@ impl LenovoWarmWorker {
       Some(3) => "performance".to_string(),
       _ => String::new(),
     };
-    (cpu, gpu, mode)
+    Some((cpu, gpu, mode))
   }
 
   fn shutdown(&mut self) {
@@ -902,15 +911,68 @@ fn apply_hardware_mode_direct(mode_id: &str) -> Result<String, String> {
   }
 }
 
+#[repr(C)]
+struct WinSecurityAttributes {
+  n_length: u32,
+  lp_security_descriptor: *mut c_void,
+  b_inherit_handle: i32,
+}
+
+// FIX #312: grant Interactive Users (S-1-5-4) SYNCHRONIZE + EVENT_MODIFY_STATE at Medium Integrity (ME)
+// so non-admin ZM-Core.exe can detect and wake the elevated --hw-bridge without falling back to a UAC prompt.
+struct BridgeSecAttrs {
+  sa: WinSecurityAttributes,
+}
+
+impl BridgeSecAttrs {
+  fn for_interactive_users() -> Option<Self> {
+    let sddl = wide_null("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100002;;;IU)S:(ML;;NW;;;ME)");
+    let mut sd: *mut c_void = std::ptr::null_mut();
+    let ok = unsafe {
+      ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, std::ptr::null_mut())
+    };
+    if ok == 0 || sd.is_null() {
+      return None;
+    }
+    Some(Self {
+      sa: WinSecurityAttributes {
+        n_length: std::mem::size_of::<WinSecurityAttributes>() as u32,
+        lp_security_descriptor: sd,
+        b_inherit_handle: 0,
+      },
+    })
+  }
+
+  fn as_mut_ptr(&mut self) -> *mut c_void {
+    &mut self.sa as *mut WinSecurityAttributes as *mut c_void
+  }
+}
+
+impl Drop for BridgeSecAttrs {
+  fn drop(&mut self) {
+    if !self.sa.lp_security_descriptor.is_null() {
+      unsafe {
+        let _ = LocalFree(self.sa.lp_security_descriptor);
+      }
+      self.sa.lp_security_descriptor = std::ptr::null_mut();
+    }
+  }
+}
+
 fn is_named_mutex_held(name: &str) -> bool {
   let w = wide_null(name);
   let h = unsafe { OpenMutexW(SYNCHRONIZE_ACCESS, 0, w.as_ptr()) };
   if h.is_null() {
-    false
+    // ERROR_ACCESS_DENIED proves an elevated holder owns the mutex even before an ACL refresh.
+    unsafe { GetLastError() == ERROR_ACCESS_DENIED_CODE }
   } else {
     unsafe { CloseHandle(h); }
     true
   }
+}
+
+pub(crate) fn is_hw_bridge_running() -> bool {
+  is_named_mutex_held(HW_BRIDGE_MUTEX_NAME)
 }
 
 fn register_hw_bridge_scheduled_task() -> Result<(), String> {
@@ -957,8 +1019,13 @@ fn register_hw_bridge_scheduled_task() -> Result<(), String> {
 }
 
 fn run_hw_bridge_daemon_loop() {
+  let mut sec_attrs = BridgeSecAttrs::for_interactive_users();
+  let sa_ptr = sec_attrs
+    .as_mut()
+    .map(|s| s.as_mut_ptr())
+    .unwrap_or(std::ptr::null_mut());
   let m_name = wide_null(HW_BRIDGE_MUTEX_NAME);
-  let h_mutex = unsafe { CreateMutexW(std::ptr::null_mut(), 0, m_name.as_ptr()) };
+  let h_mutex = unsafe { CreateMutexW(sa_ptr, 0, m_name.as_ptr()) };
   if h_mutex.is_null() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS_CODE {
     if !h_mutex.is_null() { unsafe { CloseHandle(h_mutex); } }
     return;
@@ -966,8 +1033,9 @@ fn run_hw_bridge_daemon_loop() {
 
   let w_wake = wide_null(HW_BRIDGE_WAKE_EVENT);
   let w_done = wide_null(HW_BRIDGE_DONE_EVENT);
-  let h_wake = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, w_wake.as_ptr()) };
-  let h_done = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, w_done.as_ptr()) };
+  let h_wake = unsafe { CreateEventW(sa_ptr, 0, 0, w_wake.as_ptr()) };
+  let h_done = unsafe { CreateEventW(sa_ptr, 1, 0, w_done.as_ptr()) };
+  drop(sec_attrs);
 
   let dir = zmcore_appdata_dir();
   let cmd_path = dir.join("hw_bridge_cmd.json");
@@ -980,6 +1048,7 @@ fn run_hw_bridge_daemon_loop() {
   let is_lenovo = all_bios.contains("lenovo");
   let vivo = is_asus_vivo_proart_model(&all_bios);
   let mut lenovo_worker: Option<LenovoWarmWorker> = None;
+  let mut lenovo_retry_at = Instant::now();
   let cpu_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
   let cpu_thread = start_cpu_sensor_thread(int_path.clone(), cpu_stop.clone());
 
@@ -1023,20 +1092,25 @@ fn run_hw_bridge_daemon_loop() {
       let mut snap = if is_asus {
         sample_asus_ec_direct(vivo)
       } else if is_lenovo {
-        if interest_fresh && lenovo_worker.is_none() {
+        // FIX #308: keep one warm Lenovo CIM pipe alive instead of spawning cold powershell.exe every 3 seconds
+        if lenovo_worker.is_none() && Instant::now() >= lenovo_retry_at {
           lenovo_worker = LenovoWarmWorker::spawn();
+          if lenovo_worker.is_none() {
+            lenovo_retry_at = Instant::now() + Duration::from_secs(30);
+          }
         }
-        let (cpu_temp_c, gpu_temp_c, active_mode) = if let Some(ref mut w) = lenovo_worker {
-          w.sample()
-        } else {
-          let act = match lenovo_read_mode() {
-            Some(1) => "quiet",
-            Some(2) => "balance",
-            Some(3) => "performance",
-            _ => "",
-          };
-          (None, None, act.to_string())
-        };
+        let mut sampled = None;
+        if let Some(ref mut w) = lenovo_worker {
+          sampled = w.sample();
+          if sampled.is_none() {
+            w.shutdown();
+          }
+        }
+        if sampled.is_none() && lenovo_worker.is_some() {
+          lenovo_worker = None;
+          lenovo_retry_at = Instant::now() + Duration::from_secs(30);
+        }
+        let (cpu_temp_c, gpu_temp_c, active_mode) = sampled.unwrap_or((None, None, String::new()));
         AsusEcTelemetry {
           cpu_temp_c,
           gpu_temp_c,
@@ -1533,7 +1607,6 @@ struct Detected {
   hardware_model: String,
   software_name: String,
   has_ghelper: bool,
-  lenovo_mode: Option<u32>,
 }
 
 fn detect_device() -> Detected {
@@ -1554,14 +1627,14 @@ fn detect_device() -> Detected {
       };
       return Detected {
         backend: Backend::Asus { vivo }, vendor_id: vendor_id.into(), hardware_model,
-        software_name: sw_name.into(), has_ghelper, lenovo_mode: None,
+        software_name: sw_name.into(), has_ghelper,
       };
     }
   }
   if all.contains("lenovo") && lenovo_has_driver() {
     return Detected {
       backend: Backend::Lenovo, vendor_id: "lenovo".into(), hardware_model,
-      software_name: "Lenovo Legion".into(), has_ghelper: false, lenovo_mode: lenovo_read_mode(),
+      software_name: "Lenovo Legion".into(), has_ghelper: false,
     };
   }
   let software_name = if all.contains("asus") {
@@ -1573,7 +1646,7 @@ fn detect_device() -> Detected {
   };
   Detected {
     backend: Backend::Plans, vendor_id: "windows_pc".into(), hardware_model,
-    software_name: software_name.into(), has_ghelper: false, lenovo_mode: None,
+    software_name: software_name.into(), has_ghelper: false,
   }
 }
 
@@ -1618,11 +1691,19 @@ pub async fn detect_oem_device_profile(window: tauri::Window, override_vendor: O
           })
           .unwrap_or_else(|| ASUS_LAST_MODE.lock().map(|g| g.clone()).unwrap_or_default())
       }
-      Backend::Lenovo => match d.lenovo_mode {
-        Some(1) => "quiet".to_string(),
-        Some(2) => "balance".to_string(),
-        Some(3) => "performance".to_string(),
-        _ => read_asus_ec_sensors().active_mode,
+      // FIX #308: read cached --hw-bridge mode first; only spawn lenovo_read_mode() if bridge telemetry is absent.
+      Backend::Lenovo => {
+        let cached = read_asus_ec_sensors().active_mode;
+        if !cached.is_empty() {
+          cached
+        } else {
+          match lenovo_read_mode() {
+            Some(1) => "quiet".to_string(),
+            Some(2) => "balance".to_string(),
+            Some(3) => "performance".to_string(),
+            _ => String::new(),
+          }
+        }
       },
       Backend::Plans => plan_active_mode(),
     };
@@ -1777,5 +1858,10 @@ mod tests {
     assert!(parse_cpu_reading("error").is_none());
     assert!(is_valid_power_enum("turbo"));
     assert!(!is_valid_power_enum("turbo & calc.exe"));
+  }
+
+  #[test]
+  fn bridge_security_descriptor_builds_for_interactive_users() {
+    assert!(BridgeSecAttrs::for_interactive_users().is_some());
   }
 }

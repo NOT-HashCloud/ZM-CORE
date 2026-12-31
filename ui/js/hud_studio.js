@@ -19,7 +19,7 @@ const METRIC_GROUPS = [
 const KNOWN_METRICS = new Set(METRIC_GROUPS.flatMap((g) => g.items.map((it) => it[0])));
 const PRESET_MAP = {
 fps_only: ["fps"],
-nvidia_stats: ["fps","gpu","temp","gpu_clock","gpu_power","vram_clock","cpu","cpu_clock","cpu_power"],
+nvidia_stats: ["fps","gpu","temp","gpu_clock","gpu_power","vram_clock","cpu","cpu_temp","cpu_clock","cpu_power"],
 minimal: ["fps","gpu","temp","ping"],
 esports: ["fps","cpu","gpu","temp","ping","jitter"],
 basic: ["fps","cpu","gpu","temp","ram","ping"],

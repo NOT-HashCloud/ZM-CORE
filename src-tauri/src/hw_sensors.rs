@@ -1227,10 +1227,14 @@ pub fn sample_hardware_sync(fallback_cpu_pct: u32, poll_gpu: bool) -> (CpuSnap, 
       snap
     }
   };
-  // FIX #261: prefer real OS ETW foreground game swapchain FPS when active, falling back to DXGI Desktop FPS
-  // FIX #289: the hardware bridge is asked first, so two parts of ZM Core never measure at the same time.
+  // FIX #261/#289/#308: when --hw-bridge is running, let the elevated bridge own the single ETW session
+  // instead of spawning a duplicate ETW supervisor in the UI process whenever game_fps is 0.
   let from_bridge = if asus_ec.game_fps > 0 { Some((asus_ec.game_fps, asus_ec.game_1pct_low)) } else { None };
-  let game = from_bridge.or_else(|| crate::etw_fps::sample_etw_game_fps(true));
+  let game = if oem_pizza::is_hw_bridge_running() {
+    from_bridge
+  } else {
+    from_bridge.or_else(|| crate::etw_fps::sample_etw_game_fps(true))
+  };
   if let Some((drawn, low)) = game {
     // A screen cannot show more pictures than its refresh rate, so the HUD shows what is visible.
     let hz = active_monitor_refresh_hz();

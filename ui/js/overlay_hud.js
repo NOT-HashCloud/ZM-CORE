@@ -1,7 +1,7 @@
 var cfg = {
   preset: "nvidia_stats", layout: "horizontal", backdrop: "nv_tiles",
   accent: "#76b900", scale: "md",
-  metrics: "fps,gpu,temp,gpu_clock,gpu_power,vram_clock,cpu,cpu_clock,cpu_power",
+  metrics: "fps,gpu,temp,gpu_clock,gpu_power,vram_clock,cpu,cpu_temp,cpu_clock,cpu_power",
   show_graphs: false, show_bars: true, clip_toast: true, poll_ms: 1200, unlocked: false,
   columns: 2, label_mode: "full", exact_decimals: true, temp_alert: true,
   no_bg: false, bg_color: "#0b0e14", text_color: "#f8fafc", radius_px: 16
@@ -323,15 +323,16 @@ function renderHud(d) {
   var ids = entries.map(function (e) { return e.id; });
   syncBodyStyle(entries.length);
 
+  var liveTitle = d.active_game || d.watched_game || "";
   var brand = document.getElementById("h-brand");
-  if (brand) brand.textContent = d.active_game ? ("ZM // " + d.active_game.slice(0, 8).toUpperCase()) : "ZM";
+  if (brand) brand.textContent = liveTitle ? ("ZM // " + liveTitle.slice(0, 8).toUpperCase()) : "ZM";
 
   var noBg = isTransparent();
   var showNvHdr = cfg.backdrop === "nv_tiles" && cfg.label_mode !== "numbers" && !noBg && entries.length > 2;
   var nvHdrRow = document.getElementById("nv-hdr-row");
   if (nvHdrRow) nvHdrRow.style.display = showNvHdr ? "flex" : "none";
   if (showNvHdr) {
-    document.getElementById("nv-hdr-title").textContent = d.active_game ? d.active_game : "Performance";
+    document.getElementById("nv-hdr-title").textContent = liveTitle ? liveTitle : "Performance";
     document.getElementById("nv-hdr-gpu").textContent = (g.available && g.name) ? g.name.replace("GeForce ", "") : "ZM HUD";
   }
 
@@ -479,12 +480,19 @@ function loadPingGames() {
     });
   } catch (e) {}
 }
+// FIX #306: fall back to Frankfurt baseline when no online game is configured, use watched_game when Auto-Clip is Off,
+// and fall back to Amsterdam/Frankfurt when Riot EUW/EUNE IPs drop ICMP.
+var FALLBACK_PING_HOST = "dynamodb.eu-central-1.amazonaws.com:443";
+var RIOT_ALT_HOSTS = {
+  "104.160.141.3:443": "objectstorage.eu-amsterdam-1.oraclecloud.com:443",
+  "104.160.142.3:443": "dynamodb.eu-central-1.amazonaws.com:443"
+};
 function choosePingHost() {
   loadPingGames();
-  if (!pingGames.length) return "";
-  var active = String((lastData && lastData.active_game) || "").trim().toLowerCase();
+  if (!pingGames.length) return FALLBACK_PING_HOST;
+  var active = String((lastData && (lastData.active_game || lastData.watched_game)) || "").trim().toLowerCase();
   var match = active ? pingGames.find(function (g) { return g.name === active; }) : null;
-  return (match || pingGames[0]).host;
+  return (match || pingGames[0]).host || FALLBACK_PING_HOST;
 }
 async function pingLoop() {
   try {
@@ -494,6 +502,9 @@ async function pingLoop() {
       var host = choosePingHost();
       if (host !== lastPingHost) { lastPingHost = host; histPing = []; lastPing = "--"; lastJitter = "--"; }
       var p = host ? await inv("measure_ping_target", { hostPort: host, sampleCount: 2 }) : null;
+      if ((!p || !p.reachable) && RIOT_ALT_HOSTS[host]) {
+        p = await inv("measure_ping_target", { hostPort: RIOT_ALT_HOSTS[host], sampleCount: 2 });
+      }
       if (p && p.reachable) {
         lastPing = String(Math.round(Number(p.avg_ms) || 0));
         lastJitter = "+/-" + Math.round(Number(p.jitter_ms) || 0);
