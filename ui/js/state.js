@@ -210,24 +210,50 @@ function safeSessionSet(key, val) {
   try { sessionStorage.setItem(key, val); } catch (e) {}
 }
 
+// FIX #299: recognize theme, font, Home Builder, HUD, hotkey, and clip customizations on AppData restore
 function stateObjectHasUserData(p) {
   if (!p || typeof p !== "object" || Array.isArray(p)) return false;
   if (Array.isArray(p.games) && p.games.length > 0) return true;
   if (Array.isArray(p.sites) && p.sites.length > 0) return true;
   if (Array.isArray(p.offlineGames) && p.offlineGames.length > 0) return true;
-  if (p.repackWatch && Array.isArray(p.repackWatch.items) && p.repackWatch.items.length > 0) return true;
+  if (p.repackWatch && ((Array.isArray(p.repackWatch.items) && p.repackWatch.items.length > 0) || (Array.isArray(p.repackWatch.customSources) && p.repackWatch.customSources.length > 0))) return true;
   if (Array.isArray(p.customPingTargets) && p.customPingTargets.length > 0) return true;
   if (Array.isArray(p.photos) && p.photos.length > 0) return true;
   if (Array.isArray(p.savedThemes) && p.savedThemes.length > 0) return true;
   if (typeof p.homeNotes === "string" && p.homeNotes.trim().length > 0) return true;
   if (p.ui && typeof p.ui === "object") {
-    if (Array.isArray(p.ui.customThemes) && p.ui.customThemes.length > 0) return true;
-    if (typeof p.ui.wallpaperDataUrl === "string" && p.ui.wallpaperDataUrl.trim().length > 0) return true;
-    if (p.ui.wallpaperKind === "video") return true;
-    if (p.ui.layoutMode && p.ui.layoutMode !== "classic") return true;
-    if (p.ui.appIconId && p.ui.appIconId !== "default") return true;
+    const u = p.ui;
+    if (Array.isArray(u.customThemes) && u.customThemes.length > 0) return true;
+    if (Array.isArray(u.homeBlocks) && u.homeBlocks.length > 0) return true;
+    if (Array.isArray(u.hiddenTabs) && u.hiddenTabs.length > 0) return true;
+    if (typeof u.wallpaperDataUrl === "string" && u.wallpaperDataUrl.trim().length > 0) return true;
+    if (typeof u.customFont === "string" && u.customFont.trim().length > 0) return true;
+    if (typeof u.customGreeting === "string" && u.customGreeting.trim().length > 0) return true;
+    if (u.ownFontFile === true || u.wallpaperKind === "video") return true;
+    if (u.themeId && u.themeId !== "geforce") return true;
+    if (u.accent && String(u.accent).toLowerCase() !== "#76b900") return true;
+    if (u.layoutMode && u.layoutMode !== "classic") return true;
+    if (u.fontPreset && u.fontPreset !== "system") return true;
+    if (u.tabStyle && u.tabStyle !== "pill") return true;
+    if (u.cardFinish && u.cardFinish !== "matte") return true;
+    if (u.density && u.density !== "normal") return true;
+    if (u.appIconId && u.appIconId !== "default") return true;
+    if (u.userName && u.userName !== "Player") return true;
+    if (u.badge && u.badge !== "ZM CORE") return true;
+    if (u.fontScale && Number(u.fontScale) !== 100) return true;
+    if (u.autostart === true || u.pinnedTop === true || u.miniMode === true) return true;
   }
-  if (Array.isArray(p.gacha) && p.gacha.some((b) => b && (Number(b.pulls) > 0 || (b.name && b.name !== "Limited Banner")))) {
+  if (p.hotkeys && typeof p.hotkeys === "object") {
+    if ((p.hotkeys.main && p.hotkeys.main !== "Alt+Shift+Z") || (p.hotkeys.overlay && p.hotkeys.overlay !== "Alt+Shift+O") || (p.hotkeys.clip && p.hotkeys.clip !== "Alt+Shift+C")) return true;
+  }
+  if (p.clipsConfig && typeof p.clipsConfig === "object") {
+    if ((p.clipsConfig.customFolder && String(p.clipsConfig.customFolder).trim()) || (p.clipsConfig.backend && p.clipsConfig.backend !== "nvidia") || (p.clipsConfig.durationSec != null && Number(p.clipsConfig.durationSec) !== 30) || Number(p.clipsConfig.maxStorageGb) > 0) return true;
+  }
+  if (p.overlayConfig && typeof p.overlayConfig === "object") {
+    if (p.overlayConfig.visible === true || p.overlayConfig.noBg === true || (p.overlayConfig.preset && p.overlayConfig.preset !== "nvidia_stats") || (p.overlayConfig.backdrop && p.overlayConfig.backdrop !== "nv_tiles")) return true;
+  }
+  if (Array.isArray(p.outplayedRules) && p.outplayedRules.some((r) => r && r.mode === "auto")) return true;
+  if (Array.isArray(p.gacha) && (p.gacha.length > 1 || p.gacha.some((b) => b && (Number(b.pulls) > 0 || (b.name && b.name !== "Limited Banner"))))) {
     return true;
   }
   return false;
@@ -266,10 +292,15 @@ window.loadState = function () {
 };
 
 window.state = window.loadState();
+// FIX #299: once a session starts from valid saved data (or acquires user data), intentional deletions
+// of the last game/site/note pass force: true so deleted items do not linger in zm_core_profile.json,
+// while blank/corrupt boots keep force: false so an empty boot can never wipe AppData.
+let liveSessionAuthenticated = !bootLocalStorageEmpty && !window.__ZM_STATE_LOAD_FAILED__ && stateObjectHasUserData(window.state);
 
 function sendMirrorToRust(forceFlag) {
   if (window.__ZM_RESTORING_BACKUP__ || restoreCheckInFlight) return;
   if (typeof window.isRustEngine !== "function" || !window.isRustEngine()) return;
+  if (stateObjectHasUserData(window.state)) liveSessionAuthenticated = true;
   let payload = "";
   try {
     payload = JSON.stringify(window.state);
@@ -277,7 +308,7 @@ function sendMirrorToRust(forceFlag) {
     return;
   }
   mirrorDirty = false;
-  const useForce = Boolean(forceFlag);
+  const useForce = Boolean(forceFlag || liveSessionAuthenticated);
   mirrorForceNext = false;
   const args = useForce ? { jsonPayload: payload, force: true } : { jsonPayload: payload };
   if (typeof window.rustTry === "function") {
@@ -306,10 +337,11 @@ function writeStateToLocalStorage(forceMirror) {
     localSaveTimer = null;
   }
   try {
+    if (stateObjectHasUserData(window.state)) liveSessionAuthenticated = true;
     localStorage.setItem(window.STORE_KEY, JSON.stringify(window.state));
     localDirty = false;
     window.__ZM_SAVE_FAILED__ = false;
-    scheduleRustMirror(Boolean(forceMirror));
+    scheduleRustMirror(Boolean(forceMirror || liveSessionAuthenticated));
     return true;
   } catch (e) {
     window.__ZM_SAVE_FAILED__ = true;

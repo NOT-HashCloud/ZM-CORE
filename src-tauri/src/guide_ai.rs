@@ -1845,6 +1845,136 @@ fn read_wrong_answers() -> Vec<WrongAnswer> {
     .unwrap_or_default()
 }
 
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub(crate) struct GuideBackupBundle {
+  pub chats: Option<serde_json::Value>,
+  pub player_notes_txt: Option<String>,
+  pub wrong_answers: Option<serde_json::Value>,
+}
+
+// FIX #299: export and restore Guide AI chats, progress memory, imported .txt notes, and wrong-answer log
+// (never exports DPAPI API keys).
+pub(crate) fn sanitize_guide_chats_value(val: &serde_json::Value) -> Result<serde_json::Value, String> {
+  let mut disk: GuideChatsDisk = serde_json::from_value(val.clone())
+    .map_err(|_| "Guide AI chat data in backup could not be read.".to_string())?;
+  disk.profile.player_name = disk.profile.player_name.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+  disk.profile.rig_summary = disk.profile.rig_summary.trim().chars().filter(|c| !c.is_control()).take(240).collect();
+  disk.profile.playstyle_note = disk.profile.playstyle_note.trim().chars().filter(|c| !c.is_control()).take(320).collect();
+  disk.profile.notes_name = disk
+    .profile
+    .notes_name
+    .trim()
+    .chars()
+    .filter(|c| !c.is_control() && !matches!(*c, '\\' | '/' | ':'))
+    .take(120)
+    .collect();
+  let mut clean_notes_map = HashMap::new();
+  for (k, v) in disk.profile.game_notes.into_iter().take(200) {
+    let ck: String = k.trim().chars().filter(|c| !c.is_control()).take(MAX_GAME_CHARS).collect();
+    let cv: String = v.trim().chars().filter(|c| !c.is_control()).take(450).collect();
+    if !ck.is_empty() && !cv.is_empty() {
+      clean_notes_map.insert(ck, cv);
+    }
+  }
+  disk.profile.game_notes = clean_notes_map;
+  let mut clean_prog_map = HashMap::new();
+  for (k, v) in disk.profile.game_progress.into_iter().take(200) {
+    let ck: String = k.trim().chars().filter(|c| !c.is_control()).take(MAX_GAME_CHARS).collect();
+    let cv: String = v.trim().chars().filter(|c| !c.is_control()).take(160).collect();
+    if !ck.is_empty() && !cv.is_empty() {
+      clean_prog_map.insert(ck, cv);
+    }
+  }
+  disk.profile.game_progress = clean_prog_map;
+  disk.threads.truncate(MAX_THREADS);
+  for t in &mut disk.threads {
+    t.id = t.id.trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(60).collect();
+    t.title = t.title.trim().chars().filter(|c| !c.is_control()).take(120).collect();
+    t.game = t.game.trim().chars().filter(|c| !c.is_control()).take(MAX_GAME_CHARS).collect();
+    if t.messages.len() > MAX_MSGS_PER_THREAD {
+      let drop_n = t.messages.len() - MAX_MSGS_PER_THREAD;
+      t.messages.drain(0..drop_n);
+    }
+    for m in &mut t.messages {
+      m.role = if m.role == "user" { "user".into() } else { "bot".into() };
+      m.text = m.text.chars().take(9000).collect();
+      m.meta = m.meta.chars().filter(|c| !c.is_control()).take(300).collect();
+    }
+  }
+  disk.threads.retain(|t| !t.id.is_empty());
+  serde_json::to_value(&disk).map_err(|e| e.to_string())
+}
+
+pub(crate) fn export_guide_for_backup() -> GuideBackupBundle {
+  let _cg = match CHATS_LOCK.lock() {
+    Ok(g) => g,
+    Err(p) => p.into_inner(),
+  };
+  let disk = load_chats_disk_unlocked();
+  let notes_txt = std::fs::metadata(notes_path())
+    .ok()
+    .filter(|m| m.is_file() && m.len() <= MAX_NOTES_BYTES)
+    .and_then(|_| std::fs::read_to_string(notes_path()).ok());
+  let wrong = read_wrong_answers();
+  GuideBackupBundle {
+    chats: serde_json::to_value(&disk).ok(),
+    player_notes_txt: notes_txt,
+    wrong_answers: serde_json::to_value(&wrong).ok(),
+  }
+}
+
+pub(crate) fn restore_guide_from_backup(bundle: &GuideBackupBundle) -> Result<(), String> {
+  let _cg = match CHATS_LOCK.lock() {
+    Ok(g) => g,
+    Err(p) => p.into_inner(),
+  };
+  let mut disk_opt: Option<GuideChatsDisk> = match bundle.chats.as_ref() {
+    Some(v) => {
+      let clean_v = sanitize_guide_chats_value(v)?;
+      Some(serde_json::from_value(clean_v).map_err(|e| e.to_string())?)
+    }
+    None => None,
+  };
+  if let Some(ref raw_notes) = bundle.player_notes_txt {
+    if raw_notes.trim().is_empty() {
+      let _ = std::fs::remove_file(notes_path());
+      if let Some(ref mut d) = disk_opt {
+        d.profile.notes_name.clear();
+        d.profile.notes_chars = 0;
+      }
+    } else {
+      let capped: String = raw_notes.replace("\r\n", "\n").chars().take(MAX_NOTES_BYTES as usize).collect();
+      std::fs::write(notes_path(), &capped).map_err(|e| e.to_string())?;
+      if let Some(ref mut d) = disk_opt {
+        d.profile.notes_chars = capped.chars().count();
+        if d.profile.notes_name.is_empty() {
+          d.profile.notes_name = "player_notes.txt".into();
+        }
+      }
+    }
+  }
+  if let Some(mut d) = disk_opt {
+    if d.profile.rig_summary.trim().is_empty() {
+      d.profile.rig_summary = detect_local_rig_summary().to_string();
+    }
+    save_chats_disk_unlocked(&mut d)?;
+  }
+  if let Some(ref wv) = bundle.wrong_answers {
+    let mut list: Vec<WrongAnswer> = serde_json::from_value(wv.clone())
+      .map_err(|_| "Wrong-answers list in backup could not be read.".to_string())?;
+    list.truncate(200);
+    for w in &mut list {
+      w.game = w.game.trim().chars().filter(|c| !c.is_control()).take(MAX_GAME_CHARS).collect();
+      w.question = w.question.chars().take(MAX_QUESTION_CHARS).collect();
+      w.answer = w.answer.chars().take(9000).collect();
+      w.meta = w.meta.chars().filter(|c| !c.is_control()).take(300).collect();
+    }
+    write_json_atomic(&wrong_answers_path(), &list)?;
+  }
+  Ok(())
+}
+
 // ======================= FIX #292: IMPORTED NOTES =======================
 
 const MAX_NOTES_BYTES: u64 = 2 * 1024 * 1024;

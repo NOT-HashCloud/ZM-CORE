@@ -166,6 +166,22 @@ pub async fn web_shield(window: Window, app: AppHandle, toggle_site: bool) -> Re
   Ok(adshield::status(&label))
 }
 
+// FIX #299: export and restore web_prefs.json + live Shield state inside Full Backups
+pub(crate) fn export_web_prefs_for_backup() -> WebPrefs {
+  read_web_prefs()
+}
+
+pub(crate) fn restore_web_prefs_from_backup(next: WebPrefs) -> Result<(), String> {
+  let before = read_web_prefs();
+  let json = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+  std::fs::write(web_prefs_path(), json).map_err(|e| e.to_string())?;
+  SLEEP_ON.store(next.sleep, std::sync::atomic::Ordering::SeqCst);
+  if before.ad_block != next.ad_block {
+    adshield::set_on(next.ad_block);
+  }
+  Ok(())
+}
+
 #[tauri::command]
 pub async fn get_web_prefs(window: Window) -> Result<WebPrefs, String> {
   assert_trusted_window(&window)?;

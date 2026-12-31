@@ -304,6 +304,33 @@ pub fn status(label: &str) -> ShieldStatus {
   }
 }
 
+// FIX #299: include per-site Shield exceptions in Full Backup export & restore
+pub(crate) fn export_off_sites() -> Vec<String> {
+  OFF_SITES.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+pub(crate) fn restore_off_sites(raw_list: Vec<String>) -> Result<(), String> {
+  let mut clean: Vec<String> = Vec::new();
+  for item in raw_list.into_iter().take(500) {
+    let s = item.trim().to_ascii_lowercase();
+    let ok = s.len() >= 3
+      && s.len() <= 120
+      && s.contains('.')
+      && !s.starts_with('.')
+      && !s.ends_with('.')
+      && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    if ok && !clean.contains(&s) {
+      clean.push(s);
+    }
+  }
+  let json = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
+  std::fs::write(shield_dir().join("off_sites.json"), json).map_err(|e| e.to_string())?;
+  if let Ok(mut g) = OFF_SITES.lock() {
+    *g = clean;
+  }
+  Ok(())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

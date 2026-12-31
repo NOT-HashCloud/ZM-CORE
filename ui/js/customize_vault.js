@@ -1869,9 +1869,13 @@ window.importFullProfileJson = async function () {
   const r = await tryRust("import_backup_dialog");
   if (!r.ok) { note("The backup could not be opened: " + r.error); return; }
   if (!r.value) return;
-  let clean;
+  let clean, appdataBundle = null;
   try {
-    clean = cleanBackup(JSON.parse(r.value));
+    const parsedRaw = JSON.parse(r.value);
+    if (parsedRaw && typeof parsedRaw === "object" && !Array.isArray(parsedRaw) && parsedRaw.zmAppdata && typeof parsedRaw.zmAppdata === "object") {
+      appdataBundle = parsedRaw.zmAppdata;
+    }
+    clean = cleanBackup(parsedRaw);
     if (typeof window.zmMigrateState === "function") clean = window.zmMigrateState(clean) || clean;
   } catch (e) {
     note("Nothing was changed: " + (e instanceof SyntaxError ? "the file is damaged or is not a backup." : e.message));
@@ -1882,6 +1886,10 @@ window.importFullProfileJson = async function () {
   ensureUi();
   const ui = state.ui, hk = state.hotkeys || {}, problems = [];
   const send = async (cmd, args, what) => { const x = await tryRust(cmd, args); if (!x.ok) problems.push(what); return x.ok; };
+  if (appdataBundle) {
+    await send("restore_appdata_backup_bundle", { bundle: appdataBundle }, "playtime and Guide AI data");
+  }
+  await send("set_web_auto_hibernate", { enable: state.webAutoHibernate !== false }, "website close setting");
   await send("set_pin_top", { pinned: Boolean(ui.pinnedTop) }, "keep on top");
   await send("set_compact_window", { mini: Boolean(ui.miniMode) }, "window size");
   if (!(await send("set_autostart", { enable: Boolean(ui.autostart) }, "open with Windows"))) ui.autostart = false;

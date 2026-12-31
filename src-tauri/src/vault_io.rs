@@ -138,7 +138,19 @@ fn value_has_library_items(v: &serde_json::Value) -> bool {
     || non_empty_array(v, "offlineGames")
 }
 
-// FIX #176: also detect user notes, wallpapers, custom themes, photos, or custom ping targets
+// FIX #176/#299: detect notes, wallpapers, themes, layouts, fonts, Home blocks, icons, gacha, repack watch,
+// hotkeys, clip settings, and HUD customizations so look-only profiles are never skipped on AppData restore.
+fn str_differs_ci(obj: &serde_json::Value, key: &str, def_val: &str) -> bool {
+  obj
+    .get(key)
+    .and_then(|x| x.as_str())
+    .map(|s| {
+      let t = s.trim();
+      !t.is_empty() && !t.eq_ignore_ascii_case(def_val)
+    })
+    .unwrap_or(false)
+}
+
 fn value_has_extra_profile_data(v: &serde_json::Value) -> bool {
   let has_notes = v
     .get("homeNotes")
@@ -149,14 +161,83 @@ fn value_has_extra_profile_data(v: &serde_json::Value) -> bool {
     .get("ui")
     .map(|u| {
       non_empty_array(u, "customThemes")
-        || u.get("wallpaperDataUrl")
-          .and_then(|x| x.as_str())
-          .map(|s| !s.trim().is_empty())
-          .unwrap_or(false)
+        || non_empty_array(u, "homeBlocks")
+        || non_empty_array(u, "hiddenTabs")
+        || u.get("wallpaperDataUrl").and_then(|x| x.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || u.get("customFont").and_then(|x| x.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || u.get("customGreeting").and_then(|x| x.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || u.get("ownFontFile").and_then(|x| x.as_bool()).unwrap_or(false)
+        || str_differs_ci(u, "wallpaperKind", "image")
+        || str_differs_ci(u, "themeId", "geforce")
+        || str_differs_ci(u, "accent", "#76b900")
+        || str_differs_ci(u, "layoutMode", "classic")
+        || str_differs_ci(u, "fontPreset", "system")
+        || str_differs_ci(u, "tabStyle", "pill")
+        || str_differs_ci(u, "cardFinish", "matte")
+        || str_differs_ci(u, "density", "normal")
+        || str_differs_ci(u, "appIconId", "default")
+        || str_differs_ci(u, "userName", "Player")
+        || str_differs_ci(u, "badge", "ZM CORE")
+        || u.get("fontScale").and_then(|x| x.as_u64()).map(|n| n != 100).unwrap_or(false)
+        || u.get("autostart").and_then(|x| x.as_bool()).unwrap_or(false)
+        || u.get("pinnedTop").and_then(|x| x.as_bool()).unwrap_or(false)
+        || u.get("miniMode").and_then(|x| x.as_bool()).unwrap_or(false)
     })
+    .unwrap_or(false);
+  let has_gacha = v
+    .get("gacha")
+    .and_then(|x| x.as_array())
+    .map(|arr| {
+      arr.len() > 1
+        || arr.iter().any(|b| {
+          b.get("pulls").and_then(|p| p.as_u64()).unwrap_or(0) > 0
+            || str_differs_ci(b, "name", "Limited Banner")
+        })
+    })
+    .unwrap_or(false);
+  let has_repack = v
+    .get("repackWatch")
+    .map(|rw| non_empty_array(rw, "items") || non_empty_array(rw, "customSources"))
+    .unwrap_or(false);
+  let has_hotkeys = v
+    .get("hotkeys")
+    .map(|hk| {
+      str_differs_ci(hk, "main", "Alt+Shift+Z")
+        || str_differs_ci(hk, "overlay", "Alt+Shift+O")
+        || str_differs_ci(hk, "clip", "Alt+Shift+C")
+    })
+    .unwrap_or(false);
+  let has_clips_cfg = v
+    .get("clipsConfig")
+    .map(|cc| {
+      cc.get("customFolder").and_then(|x| x.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || str_differs_ci(cc, "backend", "nvidia")
+        || cc.get("durationSec").and_then(|x| x.as_u64()).map(|n| n != 30).unwrap_or(false)
+        || cc.get("maxStorageGb").and_then(|x| x.as_u64()).unwrap_or(0) > 0
+    })
+    .unwrap_or(false);
+  let has_hud_cfg = v
+    .get("overlayConfig")
+    .map(|oc| {
+      oc.get("visible").and_then(|x| x.as_bool()).unwrap_or(false)
+        || oc.get("noBg").and_then(|x| x.as_bool()).unwrap_or(false)
+        || str_differs_ci(oc, "preset", "nvidia_stats")
+        || str_differs_ci(oc, "backdrop", "nv_tiles")
+    })
+    .unwrap_or(false);
+  let has_autoclip = v
+    .get("outplayedRules")
+    .and_then(|x| x.as_array())
+    .map(|arr| arr.iter().any(|r| r.get("mode").and_then(|m| m.as_str()) == Some("auto")))
     .unwrap_or(false);
   has_notes
     || has_ui_custom
+    || has_gacha
+    || has_repack
+    || has_hotkeys
+    || has_clips_cfg
+    || has_hud_cfg
+    || has_autoclip
     || non_empty_array(v, "customPingTargets")
     || non_empty_array(v, "photos")
     || non_empty_array(v, "savedThemes")
@@ -301,6 +382,37 @@ pub async fn load_appdata_backup(window: tauri::Window) -> Result<String, String
   .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct AppdataBackupBundle {
+  pub version: u32,
+  pub playtime: Option<serde_json::Value>,
+  pub guide: Option<crate::guide_ai::GuideBackupBundle>,
+  pub web_prefs: Option<crate::webdock::WebPrefs>,
+  pub adshield_off_sites: Option<Vec<String>>,
+  pub own_font: Option<crate::custom_ui::OwnFontBackup>,
+}
+
+fn collect_appdata_backup_bundle() -> AppdataBackupBundle {
+  AppdataBackupBundle {
+    version: 1,
+    playtime: crate::game_watcher::export_playtime_for_backup(),
+    guide: Some(crate::guide_ai::export_guide_for_backup()),
+    web_prefs: Some(crate::webdock::export_web_prefs_for_backup()),
+    adshield_off_sites: Some(crate::adshield::export_off_sites()),
+    own_font: crate::custom_ui::export_own_font_for_backup(),
+  }
+}
+
+fn attach_appdata_bundle_to_state_json(state_json: &str, bundle: &AppdataBackupBundle) -> Result<String, String> {
+  let mut root: serde_json::Value = serde_json::from_str(state_json)
+    .map_err(|e| format!("Invalid state JSON for backup: {}", e))?;
+  let obj = root.as_object_mut().ok_or_else(|| "State JSON must be an object.".to_string())?;
+  let bval = serde_json::to_value(bundle).map_err(|e| e.to_string())?;
+  obj.insert("zmAppdata".to_string(), bval);
+  serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn export_backup_dialog(window: tauri::Window, app: AppHandle, json_payload: String) -> Result<String, String> {
   crate::security::assert_main_window(&window)?;
@@ -311,9 +423,12 @@ pub async fn export_backup_dialog(window: tauri::Window, app: AppHandle, json_pa
     if dest.is_empty() {
       return Ok(String::new());
     }
+    let bundle = collect_appdata_backup_bundle();
+    let full_json = attach_appdata_bundle_to_state_json(&json_payload, &bundle)
+      .unwrap_or_else(|_| json_payload);
     let dest_path = Path::new(&dest);
-    if write_bytes_atomically(dest_path, json_payload.as_bytes(), false).is_err() {
-      std::fs::write(dest_path, json_payload.as_bytes()).map_err(|e| e.to_string())?;
+    if write_bytes_atomically(dest_path, full_json.as_bytes(), false).is_err() {
+      std::fs::write(dest_path, full_json.as_bytes()).map_err(|e| e.to_string())?;
     }
     Ok(dest)
   })
@@ -331,7 +446,53 @@ pub async fn import_backup_dialog(window: tauri::Window, app: AppHandle) -> Resu
     if src.is_empty() {
       return Ok(String::new());
     }
+    let meta = std::fs::metadata(&src).map_err(|e| e.to_string())?;
+    if meta.len() > 35 * 1024 * 1024 {
+      return Err("This file is too large to be a ZM Core backup.".into());
+    }
     std::fs::read_to_string(&src).map_err(|e| e.to_string())
+  })
+  .await
+  .map_err(|e| e.to_string())?
+}
+
+// FIX #299: restores AppData playtime, Guide AI chats/notes/wrong answers, Web Shield prefs, and own font
+// only after customize_vault.js has validated the backup JSON structure.
+#[tauri::command]
+pub async fn restore_appdata_backup_bundle(window: tauri::Window, bundle: AppdataBackupBundle) -> Result<(), String> {
+  crate::security::assert_main_window(&window)?;
+  tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let mut errs: Vec<String> = Vec::new();
+    if let Some(ref pt) = bundle.playtime {
+      if let Err(e) = crate::game_watcher::restore_playtime_from_backup(pt) {
+        errs.push(e);
+      }
+    }
+    if let Some(ref gd) = bundle.guide {
+      if let Err(e) = crate::guide_ai::restore_guide_from_backup(gd) {
+        errs.push(e);
+      }
+    }
+    if let Some(wp) = bundle.web_prefs {
+      if let Err(e) = crate::webdock::restore_web_prefs_from_backup(wp) {
+        errs.push(e);
+      }
+    }
+    if let Some(sites) = bundle.adshield_off_sites {
+      if let Err(e) = crate::adshield::restore_off_sites(sites) {
+        errs.push(e);
+      }
+    }
+    if let Some(ref font_b) = bundle.own_font {
+      if let Err(e) = crate::custom_ui::restore_own_font_from_backup(font_b) {
+        errs.push(e);
+      }
+    }
+    if errs.is_empty() {
+      Ok(())
+    } else {
+      Err(errs.join(" | "))
+    }
   })
   .await
   .map_err(|e| e.to_string())?
@@ -360,5 +521,59 @@ mod tests {
     let _ = std::fs::remove_file(&copy);
     assert_eq!(now, r#"{"games":[2]}"#);
     assert_eq!(before, r#"{"games":[1]}"#);
+  }
+
+  #[test]
+  fn look_only_profiles_count_as_saved_user_data() {
+    let empty: serde_json::Value = serde_json::from_str(
+      r##"{"games":[],"sites":[],"offlineGames":[],"homeNotes":"","gacha":[{"name":"Limited Banner","pulls":0}],"ui":{"themeId":"geforce","accent":"#76b900","layoutMode":"classic","fontPreset":"system","tabStyle":"pill","cardFinish":"matte","density":"normal","appIconId":"default","userName":"Player","badge":"ZM CORE","fontScale":100}}"##,
+    ).unwrap();
+    assert!(!value_has_library_items(&empty) && !value_has_extra_profile_data(&empty));
+    let themed: serde_json::Value = serde_json::from_str(r#"{"ui":{"layoutMode":"hub"}}"#).unwrap();
+    assert!(value_has_extra_profile_data(&themed));
+    let hotkeys: serde_json::Value = serde_json::from_str(r#"{"hotkeys":{"clip":"F10"}}"#).unwrap();
+    assert!(value_has_extra_profile_data(&hotkeys));
+  }
+
+  #[test]
+  fn full_backup_attaches_and_sanitizes_appdata_bundle() {
+    let pt = serde_json::json!({
+      "entries": [{
+        "key": "lib_1",
+        "name": "Elden Ring",
+        "exe_name": "eldenring.exe",
+        "exe_path": "\\\\evil\\share\\eldenring.exe",
+        "kind": "offline",
+        "total_seconds": 7200,
+        "finished": true
+      }],
+      "break_minutes": 9999
+    });
+    let clean_pt = crate::game_watcher::sanitize_backup_playtime_value(&pt).unwrap();
+    assert_eq!(clean_pt["entries"][0]["exe_path"], "");
+    assert_eq!(clean_pt["entries"][0]["finished"], true);
+    assert_eq!(clean_pt["break_minutes"], 480);
+
+    let chats = serde_json::json!({
+      "profile": { "player_name": "Player", "game_progress": { "Elden Ring": "Leyndell" } },
+      "threads": [{ "id": "gt_1", "title": "Boss help", "game": "Elden Ring", "messages": [{ "role": "user", "text": "hi" }] }]
+    });
+    let clean_chats = crate::guide_ai::sanitize_guide_chats_value(&chats).unwrap();
+    assert_eq!(clean_chats["profile"]["game_progress"]["Elden Ring"], "Leyndell");
+
+    let bundle = AppdataBackupBundle {
+      version: 1,
+      playtime: Some(clean_pt),
+      guide: Some(crate::guide_ai::GuideBackupBundle {
+        chats: Some(clean_chats),
+        player_notes_txt: Some("Dex build".into()),
+        wrong_answers: None,
+      }),
+      ..Default::default()
+    };
+    let merged = attach_appdata_bundle_to_state_json(r#"{"games":[]}"#, &bundle).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
+    assert_eq!(parsed["zmAppdata"]["version"], 1);
+    assert_eq!(parsed["zmAppdata"]["guide"]["player_notes_txt"], "Dex build");
   }
 }

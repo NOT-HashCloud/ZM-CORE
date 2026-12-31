@@ -537,6 +537,7 @@ fn main() {
       vault_io::load_appdata_backup,
       vault_io::export_backup_dialog,
       vault_io::import_backup_dialog,
+      vault_io::restore_appdata_backup_bundle,
       win_utils::extract_file_icon,
       drag_window,
       set_close_to_tray,

@@ -751,6 +751,78 @@ pub fn current_game_name() -> Option<String> {
   name
 }
 
+// FIX #299: export and restore playtime, Finished marks, 7-day history, and break reminder atomically
+// across both WATCHER_MEM and game_playtime.json so the 3s background daemon never overwrites a restore.
+pub(crate) fn sanitize_backup_playtime_value(val: &serde_json::Value) -> Result<serde_json::Value, String> {
+  let mut dl: DiskLedger = serde_json::from_value(val.clone())
+    .map_err(|_| "Playtime data in backup could not be read.".to_string())?;
+  dl.entries.truncate(2000);
+  for e in &mut dl.entries {
+    e.key = e.key.chars().filter(|c| !c.is_control()).take(120).collect();
+    e.linked_id = e.linked_id.chars().filter(|c| !c.is_control()).take(80).collect();
+    e.name = e.name.chars().filter(|c| !c.is_control()).take(140).collect();
+    e.exe_name = e.exe_name.chars().filter(|c| !c.is_control()).take(120).collect();
+    e.kind = e.kind.chars().filter(|c| !c.is_control()).take(24).collect();
+    e.first_played_date = e.first_played_date.chars().filter(|c| !c.is_control()).take(16).collect();
+    e.last_played_date = e.last_played_date.chars().filter(|c| !c.is_control()).take(16).collect();
+    e.finished_date = e.finished_date.chars().filter(|c| !c.is_control()).take(16).collect();
+    e.finish_note = e.finish_note.chars().filter(|c| !c.is_control()).take(140).collect();
+    let p_trim = e.exe_path.trim().to_string();
+    if crate::security::is_unc_or_network_path(&p_trim) || p_trim.contains("://") || p_trim.chars().any(|c| c.is_control()) {
+      e.exe_path.clear();
+    } else {
+      e.exe_path = p_trim.chars().take(520).collect();
+    }
+    e.watch_exes.truncate(16);
+    for wx in &mut e.watch_exes {
+      *wx = wx.chars().filter(|c| !c.is_control()).take(120).collect();
+    }
+  }
+  dl.entries.retain(|e| !e.key.trim().is_empty() && !e.name.trim().is_empty());
+  dl.ignored_exes.truncate(500);
+  for ig in &mut dl.ignored_exes {
+    *ig = ig.chars().filter(|c| !c.is_control()).take(120).collect();
+  }
+  dl.today_date = dl.today_date.chars().filter(|c| !c.is_control()).take(16).collect();
+  if dl.today_games.len() > 500 {
+    dl.today_games.clear();
+  }
+  dl.history.truncate(HISTORY_DAYS);
+  for h in &mut dl.history {
+    h.date = h.date.chars().filter(|c| !c.is_control()).take(16).collect();
+  }
+  dl.break_minutes = dl.break_minutes.min(480);
+  let clean = sanitize_loaded_ledger(dl);
+  serde_json::to_value(&clean).map_err(|e| e.to_string())
+}
+
+pub(crate) fn export_playtime_for_backup() -> Option<serde_json::Value> {
+  let mut guard = match watcher_mutex().lock() {
+    Ok(g) => g,
+    Err(p) => p.into_inner(),
+  };
+  if guard.dirty {
+    save_disk_ledger(&guard.ledger);
+    guard.dirty = false;
+  }
+  serde_json::to_value(&guard.ledger).ok()
+}
+
+pub(crate) fn restore_playtime_from_backup(val: &serde_json::Value) -> Result<(), String> {
+  let clean_val = sanitize_backup_playtime_value(val)?;
+  let clean_dl: DiskLedger = serde_json::from_value(clean_val).map_err(|e| e.to_string())?;
+  let mut guard = match watcher_mutex().lock() {
+    Ok(g) => g,
+    Err(p) => p.into_inner(),
+  };
+  guard.ledger = clean_dl;
+  guard.current = None;
+  guard.prompt = None;
+  guard.dirty = false;
+  save_disk_ledger(&guard.ledger);
+  Ok(())
+}
+
 pub fn spawn_game_watcher_daemon(app: AppHandle) {
   std::thread::spawn(move || {
     let mut pad_packets = [0u32; 4];

@@ -1573,6 +1573,55 @@ fn font_file_kind(bytes: &[u8]) -> Option<&'static str> {
   }
 }
 
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub(crate) struct OwnFontBackup {
+  pub name: String,
+  pub data_base64: String,
+}
+
+// FIX #299: keep user-loaded .ttf/.otf/.woff2 font file inside Full Backup when <= 8 MB
+pub(crate) fn export_own_font_for_backup() -> Option<OwnFontBackup> {
+  let dir = own_font_dir();
+  for ext in ["ttf", "otf", "woff", "woff2"] {
+    let p = dir.join(format!("own_font.{}", ext));
+    if let Ok(bytes) = std::fs::read(&p) {
+      if !bytes.is_empty() && bytes.len() <= 8 * 1024 * 1024 && font_file_kind(&bytes).is_some() {
+        let name = std::fs::read_to_string(dir.join("own_font_name.txt")).unwrap_or_else(|_| "My Font".into());
+        return Some(OwnFontBackup { name, data_base64: b64_encode(&bytes) });
+      }
+    }
+  }
+  None
+}
+
+pub(crate) fn restore_own_font_from_backup(fb: &OwnFontBackup) -> Result<(), String> {
+  if fb.data_base64.trim().is_empty() {
+    return Ok(());
+  }
+  let bytes = b64_decode(&fb.data_base64)?;
+  if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
+    return Err("Backup font file exceeds size limit.".into());
+  }
+  let ext = font_file_kind(&bytes).ok_or_else(|| "Backup font file header is invalid.".to_string())?;
+  let clean_name: String = fb
+    .name
+    .chars()
+    .filter(|c| c.is_alphanumeric() || matches!(*c, ' ' | '-' | '_'))
+    .take(60)
+    .collect();
+  let shown = if clean_name.trim().is_empty() { "My Font".to_string() } else { clean_name };
+  let dir = own_font_dir();
+  if let Ok(old_files) = std::fs::read_dir(&dir) {
+    for old in old_files.flatten() {
+      let _ = std::fs::remove_file(old.path());
+    }
+  }
+  std::fs::write(dir.join(format!("own_font.{}", ext)), &bytes).map_err(|e| e.to_string())?;
+  let _ = std::fs::write(dir.join("own_font_name.txt"), shown);
+  Ok(())
+}
+
 fn read_own_font() -> Result<OwnFont, String> {
   let dir = own_font_dir();
   for ext in ["ttf", "otf", "woff", "woff2"] {
