@@ -228,9 +228,16 @@ pub fn hardened_webview2_browser_args() -> &'static str {
 
 // ======================= 1. WINDOW-LABEL IPC FIREWALL =======================
 
+pub(crate) fn is_trusted_window_label(lbl: &str) -> bool {
+  lbl == "main"
+    || lbl == "zm_overlay"
+    || lbl == "zm_mode_osd"
+    || lbl == "zm_toast"
+    || lbl.starts_with("zm_toast_")
+}
+
 pub fn assert_trusted_window(window: &Window) -> Result<(), String> {
-  let lbl = window.label();
-  if lbl == "main" || lbl == "zm_overlay" || lbl == "zm_mode_osd" || lbl.starts_with("zm_toast_") {
+  if is_trusted_window_label(window.label()) {
     Ok(())
   } else {
     Err("Blocked: untrusted window context.".into())
@@ -811,5 +818,14 @@ mod tests {
     let hidden = dpapi_encrypt(secret).unwrap();
     assert!(!hidden.windows(secret.len()).any(|w| w == secret));
     assert_eq!(dpapi_decrypt(&hidden).unwrap(), secret);
+  }
+
+  #[test]
+  fn website_windows_are_never_trusted_for_commands() {
+    assert!(is_trusted_window_label("main"));
+    assert!(is_trusted_window_label("zm_overlay"));
+    assert!(is_trusted_window_label("zm_toast_2"));
+    assert!(!is_trusted_window_label("wv_site_1"));
+    assert!(!is_trusted_window_label(""));
   }
 }

@@ -142,10 +142,10 @@ fn save_txt_dialog_blocking(owner: isize, def_name: &str) -> String {
 pub async fn export_support_report(window: Window, app: AppHandle) -> Result<String, String> {
   assert_main_window(&window)?;
   let owner = app.get_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize).unwrap_or(0);
-  let oem = crate::oem_pizza::detect_oem_device_profile(None).await.ok();
+  let oem = crate::oem_pizza::detect_oem_device_profile(window.clone(), None).await.ok();
 
   tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-    let clk = crate::win_utils::get_local_clock();
+    let clk = crate::win_utils::local_clock_now();
     let def_name = format!("ZMCore_Support_Report_{}.txt", clk.iso_date);
     let dest = save_txt_dialog_blocking(owner, &def_name);
     if dest.is_empty() {

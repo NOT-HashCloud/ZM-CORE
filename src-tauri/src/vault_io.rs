@@ -204,8 +204,10 @@ fn write_bytes_atomically(dest: &Path, bytes: &[u8], keep_bak: bool) -> Result<(
   Err(format!("Could not atomically replace backup file: {}", last_err))
 }
 
+// FIX #301: restrict profile backup and photo commands strictly to the main ZM Core window
 #[tauri::command]
-pub async fn pick_theme_photo_data_url(app: AppHandle) -> Result<String, String> {
+pub async fn pick_theme_photo_data_url(window: tauri::Window, app: AppHandle) -> Result<String, String> {
+  crate::security::assert_main_window(&window)?;
   let owner = owner_hwnd_val(&app);
   tauri::async_runtime::spawn_blocking(move || {
     let filter = make_filter_wide(&[
@@ -236,7 +238,8 @@ pub async fn pick_theme_photo_data_url(app: AppHandle) -> Result<String, String>
 // FIX #17/#176: save AppData backup atomically (.tmp -> rename + .bak) and refuse to overwrite
 // an existing populated backup with an empty library unless force is true.
 #[tauri::command]
-pub async fn save_appdata_backup(json_payload: String, force: Option<bool>) -> Result<String, String> {
+pub async fn save_appdata_backup(window: tauri::Window, json_payload: String, force: Option<bool>) -> Result<String, String> {
+  crate::security::assert_main_window(&window)?;
   tauri::async_runtime::spawn_blocking(move || {
     let lock = PROFILE_IO_LOCK.get_or_init(|| Mutex::new(()));
     let _guard = lock.lock().ok();
@@ -278,7 +281,8 @@ pub async fn save_appdata_backup(json_payload: String, force: Option<bool>) -> R
 
 // FIX #17/#176: load AppData backup and fall back to .bak if the primary file was interrupted or corrupted.
 #[tauri::command]
-pub async fn load_appdata_backup() -> Result<String, String> {
+pub async fn load_appdata_backup(window: tauri::Window) -> Result<String, String> {
+  crate::security::assert_main_window(&window)?;
   tauri::async_runtime::spawn_blocking(|| {
     let lock = PROFILE_IO_LOCK.get_or_init(|| Mutex::new(()));
     let _guard = lock.lock().ok();
@@ -298,7 +302,8 @@ pub async fn load_appdata_backup() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn export_backup_dialog(app: AppHandle, json_payload: String) -> Result<String, String> {
+pub async fn export_backup_dialog(window: tauri::Window, app: AppHandle, json_payload: String) -> Result<String, String> {
+  crate::security::assert_main_window(&window)?;
   let owner = owner_hwnd_val(&app);
   tauri::async_runtime::spawn_blocking(move || {
     let filter = make_filter_wide(&[("ZM Core Backup (*.json)", "*.json")]);
@@ -317,7 +322,8 @@ pub async fn export_backup_dialog(app: AppHandle, json_payload: String) -> Resul
 }
 
 #[tauri::command]
-pub async fn import_backup_dialog(app: AppHandle) -> Result<String, String> {
+pub async fn import_backup_dialog(window: tauri::Window, app: AppHandle) -> Result<String, String> {
+  crate::security::assert_main_window(&window)?;
   let owner = owner_hwnd_val(&app);
   tauri::async_runtime::spawn_blocking(move || {
     let filter = make_filter_wide(&[("ZM Core Backup (*.json)", "*.json"), ("All Files (*.*)", "*.*")]);

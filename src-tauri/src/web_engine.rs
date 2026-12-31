@@ -68,10 +68,19 @@ pub fn wake(window: &tauri::Window) {
   }
 }
 
-pub fn attach_shield(window: &tauri::Window) {
+// FIX #301: locks WebView2 host messaging and host objects before opening the first external address,
+// so untrusted pages in wv_site_* cannot send IPC messages to Tauri commands or built-in modules.
+pub fn attach_shield_and_open(window: &tauri::Window, initial_url: String) {
   let label = window.label().to_string();
   let _ = window.with_webview(move |view| {
-    let _ = watch_requests(&view.controller(), label);
+    let ctrl = view.controller();
+    let _ = watch_requests(&ctrl, label);
+    unsafe {
+      if let Ok(core) = ctrl.CoreWebView2() {
+        let addr = wide_null(&initial_url);
+        let _ = core.Navigate(PCWSTR::from_raw(addr.as_ptr()));
+      }
+    }
   });
 }
 
@@ -82,6 +91,10 @@ fn watch_requests(
 ) -> windows::core::Result<()> {
   unsafe {
     let core = controller.CoreWebView2()?;
+    if let Ok(settings) = core.Settings() {
+      let _ = settings.SetIsWebMessageEnabled(false);
+      let _ = settings.SetAreHostObjectsAllowed(false);
+    }
     let engine = core.cast::<ICoreWebView2_3>()?.Environment()?;
     let every_address = wide_null("*");
     for kind in [

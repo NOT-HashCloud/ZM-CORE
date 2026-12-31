@@ -117,13 +117,58 @@ fn split_host_port(raw: &str) -> (String, u16) {
   (t.to_string(), 443)
 }
 
+// FIX #301: refuse local, private-LAN, and loopback targets in ping probes
+pub(crate) fn validate_public_ping_host(host_port: &str) -> Result<(String, u16), String> {
+  let (raw_host, port) = split_host_port(host_port);
+  let host = raw_host.trim().trim_start_matches('[').trim_end_matches(']').to_string();
+  if port == 0 || crate::security::is_blocked_hostname(&host) {
+    return Err("Local and internal network hostnames are blocked.".into());
+  }
+  if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+    if !crate::security::is_public_global_ip(ip) {
+      return Err("Private, loopback, and local-network IP addresses are blocked.".into());
+    }
+  }
+  Ok((host, port))
+}
+
 fn compute_ping_sync(host_port: &str, count: u32) -> PingResult {
   let n = count.clamp(1, 10);
-  let (host, port) = split_host_port(host_port);
+  let (host, port) = match validate_public_ping_host(host_port) {
+    Ok(pair) => pair,
+    Err(_) => {
+      return PingResult {
+        target: host_port.to_string(),
+        reachable: false,
+        avg_ms: 0,
+        min_ms: 0,
+        max_ms: 0,
+        jitter_ms: 0,
+        loss_pct: 100,
+        samples: Vec::new(),
+        method: "BLOCKED".to_string(),
+        grade: "Blocked".to_string(),
+      };
+    }
+  };
   let resolved: Vec<SocketAddr> = format!("{}:{}", host, port)
     .to_socket_addrs()
     .map(|it| it.collect())
     .unwrap_or_default();
+  if resolved.iter().any(|sa| !crate::security::is_public_global_ip(sa.ip())) {
+    return PingResult {
+      target: host_port.to_string(),
+      reachable: false,
+      avg_ms: 0,
+      min_ms: 0,
+      max_ms: 0,
+      jitter_ms: 0,
+      loss_pct: 100,
+      samples: Vec::new(),
+      method: "BLOCKED".to_string(),
+      grade: "Blocked".to_string(),
+    };
+  }
   let sock_opt = resolved
     .iter()
     .find(|a| a.is_ipv4())
@@ -215,7 +260,9 @@ fn compute_ping_sync(host_port: &str, count: u32) -> PingResult {
 }
 
 #[tauri::command]
-pub async fn measure_ping_target(host_port: String, sample_count: u32) -> Result<PingResult, String> {
+pub async fn measure_ping_target(window: tauri::Window, host_port: String, sample_count: u32) -> Result<PingResult, String> {
+  crate::security::assert_trusted_window(&window)?;
+  validate_public_ping_host(&host_port)?;
   tauri::async_runtime::spawn_blocking(move || compute_ping_sync(&host_port, sample_count))
     .await
     .map_err(|e| e.to_string())
@@ -660,7 +707,8 @@ fn lookup_any_source(query: &str) -> Result<GameLookupInfo, String> {
 }
 
 #[tauri::command]
-pub async fn lookup_game_metadata(query: String) -> Result<GameLookupInfo, String> {
+pub async fn lookup_game_metadata(window: tauri::Window, query: String) -> Result<GameLookupInfo, String> {
+  crate::security::assert_trusted_window(&window)?;
   tauri::async_runtime::spawn_blocking(move || lookup_any_source(&query))
     .await
     .map_err(|e| e.to_string())?
@@ -878,10 +926,27 @@ fn suggest_candidates_sync(target_path: Option<String>, query: Option<String>) -
 
 #[tauri::command]
 pub async fn suggest_game_candidates(
+  window: tauri::Window,
   target_path: Option<String>,
   query: Option<String>,
 ) -> Result<GameCandidatesResponse, String> {
+  crate::security::assert_trusted_window(&window)?;
   tauri::async_runtime::spawn_blocking(move || suggest_candidates_sync(target_path, query))
     .await
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn ping_refuses_local_and_private_addresses() {
+    for bad in ["127.0.0.1:443", "192.168.1.1:80", "10.0.0.1:443", "localhost:443", "router.lan:443"] {
+      assert!(validate_public_ping_host(bad).is_err(), "allowed: {}", bad);
+    }
+    assert!(validate_public_ping_host("1.1.1.1:443").is_ok());
+    assert!(validate_public_ping_host("104.160.141.3:443").is_ok());
+    assert!(validate_public_ping_host("dynamodb.eu-central-1.amazonaws.com:443").is_ok());
+  }
 }

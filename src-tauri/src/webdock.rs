@@ -280,9 +280,10 @@ fn allow_webview_navigation(u: &url::Url) -> bool {
   true
 }
 
-// FIX #8: kept as a harmless no-op for older callers
+// FIX #8/#301: kept as a harmless no-op for older callers, restricted to trusted windows
 #[tauri::command]
-pub async fn trim_webview_memory() -> Result<u32, String> {
+pub async fn trim_webview_memory(window: Window) -> Result<u32, String> {
+  assert_trusted_window(&window)?;
   Ok(0)
 }
 
@@ -473,7 +474,8 @@ pub async fn open_or_sync_web(
   if create {
     let label = format!("wv_site_{}", generation);
     let page_label = label.clone();
-    let mut builder = WindowBuilder::new(&app, &label, WindowUrl::External(target))
+    let blank = url::Url::parse("about:blank").map_err(|e| e.to_string())?;
+    let mut builder = WindowBuilder::new(&app, &label, WindowUrl::External(blank))
       .title("ZM Core Website")
       .decorations(false)
       .resizable(false)
@@ -502,7 +504,6 @@ pub async fn open_or_sync_web(
         return Err(e.to_string());
       }
     };
-    web_engine::attach_shield(&wv);
     let handle = app.clone();
     let own_label = label.clone();
     wv.on_window_event(move |event| {
@@ -519,7 +520,7 @@ pub async fn open_or_sync_web(
     }
     bind_owner(&app, &wv, true);
     if pinned { let _ = wv.set_always_on_top(true); }
-    if latest != target_text { go_to(&wv, &latest, false); }
+    web_engine::attach_shield_and_open(&wv, latest);
   } else if let (Some(wv), true) = (existing, navigate) {
     web_engine::wake(&wv);
     go_to(&wv, &target_text, false);

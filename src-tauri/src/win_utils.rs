@@ -534,8 +534,7 @@ async fn run_on_dedicated_sta<T: Send + 'static>(f: impl FnOnce() -> T + Send + 
         .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub fn get_local_clock() -> LocalClock {
+pub(crate) fn local_clock_now() -> LocalClock {
     unsafe {
         let mut st = SystemTime::default();
         GetLocalTime(&mut st);
@@ -550,9 +549,17 @@ pub fn get_local_clock() -> LocalClock {
     }
 }
 
+// FIX #301: restrict all win_utils commands to trusted ZM Core windows
+#[tauri::command]
+pub fn get_local_clock(window: tauri::Window) -> Result<LocalClock, String> {
+    crate::security::assert_trusted_window(&window)?;
+    Ok(local_clock_now())
+}
+
 // FIX #11: pass main window owner HWND into open_dialog_sync
 #[tauri::command]
-pub async fn pick_exe_file(app: AppHandle) -> Result<String, String> {
+pub async fn pick_exe_file(window: tauri::Window, app: AppHandle) -> Result<String, String> {
+    crate::security::assert_main_window(&window)?;
     let owner = main_hwnd_usize(&app);
     run_on_dedicated_sta(move || {
         let mut f = Vec::new();
@@ -568,7 +575,8 @@ pub async fn pick_exe_file(app: AppHandle) -> Result<String, String> {
 
 // FIX #11: pass main window owner HWND into open_dialog_sync
 #[tauri::command]
-pub async fn pick_image_file(app: AppHandle) -> Result<String, String> {
+pub async fn pick_image_file(window: tauri::Window, app: AppHandle) -> Result<String, String> {
+    crate::security::assert_main_window(&window)?;
     let owner = main_hwnd_usize(&app);
     run_on_dedicated_sta(move || {
         let mut f = Vec::new();
@@ -591,6 +599,7 @@ pub async fn pick_image_file(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn extract_file_icon(target_path: String) -> Result<String, String> {
+pub async fn extract_file_icon(window: tauri::Window, target_path: String) -> Result<String, String> {
+    crate::security::assert_trusted_window(&window)?;
     run_on_dedicated_sta(move || extract_icon_sync(&target_path)).await
 }

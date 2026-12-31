@@ -353,7 +353,7 @@ ${dbBadge}
 </label>
 <button type="button" class="btn btn-sm ${(showGameNote || savedGameNote || savedProgress) ? "active" : ""}" data-gai="toggleGameNote">${(savedGameNote || savedProgress) ? "Progress Saved" : "+ Game Progress"}</button>
 <button type="button" class="btn btn-sm" data-gai="toggleKeys">API Keys</button>
-${msgs.length ? `<button type="button" class="btn btn-sm" data-gai="clearThread">Clear Turn</button>` : ""}
+${msgs.length ? `<button type="button" class="btn btn-sm" data-gai="undoTurn" title="Remove only the last question and answer" ${busy ? "disabled" : ""}>Undo Turn</button><button type="button" class="btn btn-sm" data-gai="clearThread" title="Clear all messages in this chat" ${busy ? "disabled" : ""}>Clear Chat</button>` : ""}
 </div></div>
 
 <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -607,14 +607,25 @@ document.addEventListener("click", async (ev) => {
     if (!r.ok || !r.value) { setStatus("The file could not be imported: " + r.error); return; }
     playerProfile = r.value;
     renderGuidePage();
-  } else if (act === "clearThread") {
-    if (!activeThreadId) return;
-    const r = await tryRust("clear_guide_ai_thread", { threadId: activeThreadId });
+  } else if (act === "undoTurn") {
+    if (busy || !activeThreadId || activeThreadId === "new") return;
+    const r = await tryRust("clear_guide_ai_thread", { threadId: activeThreadId, lastTurnOnly: true });
     if (r.ok && r.value) {
       const idx = threads.findIndex((t) => t.id === activeThreadId);
       if (idx >= 0) threads[idx] = r.value;
     }
     renderGuidePage();
+    setStatus("Removed the last question and answer.");
+  } else if (act === "clearThread") {
+    if (busy || !activeThreadId || activeThreadId === "new") return;
+    if (typeof window.zmConfirmClick === "function" && !window.zmConfirmClick(el, "Clear all?")) return;
+    const r = await tryRust("clear_guide_ai_thread", { threadId: activeThreadId, lastTurnOnly: false });
+    if (r.ok && r.value) {
+      const idx = threads.findIndex((t) => t.id === activeThreadId);
+      if (idx >= 0) threads[idx] = r.value;
+    }
+    renderGuidePage();
+    setStatus("Cleared all messages in this chat.");
   } else if (act === "saveKeys") {
     if (!window.isRustEngine()) return;
     const gem = ($("gai-key-gemini") && $("gai-key-gemini").value || "").trim();
@@ -695,10 +706,13 @@ ZM.on("cmdItems", () => [
   { title: "Ask Guide AI (Game DB + Memory)", tag: "AI", run: () => goPage("guide") },
   { title: "New Guide AI Chat", tag: "AI", run: () => { activeThreadId = ""; goPage("guide"); } }
 ]);
-document.addEventListener("DOMContentLoaded", () => {
-  setTimeout(() => {
-    injectTabAndPage();
-    loadWorkspaceAndMigrateKeys();
-  }, 360);
-});
+// FIX #311: initialize Guide AI synchronously at startup so Hub Launchpad, Dock, Console, Edge Sheet,
+// Grouped Rail, and saved activePage === "guide" always find #page-guide on the first frame.
+function bootGuideAi() {
+  injectTabAndPage();
+  renderGuidePage();
+  loadWorkspaceAndMigrateKeys();
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootGuideAi);
+else bootGuideAi();
 })();

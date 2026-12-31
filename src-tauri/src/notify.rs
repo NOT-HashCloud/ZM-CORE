@@ -121,7 +121,8 @@ pub fn close_all_toasts(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn show_release_toast(app: AppHandle, title: String, subtitle: String) -> Result<bool, String> {
+pub async fn show_release_toast(window: Window, app: AppHandle, title: String, subtitle: String) -> Result<bool, String> {
+  crate::security::assert_trusted_window(&window)?;
   show_toast(app, title, subtitle, "release".to_string()).await
 }
 
@@ -222,6 +223,7 @@ pub async fn show_toast(app: AppHandle, title: String, subtitle: String, kind: S
 
 #[tauri::command]
 pub async fn dismiss_release_toast(window: Window, app: AppHandle, open_main: bool) -> Result<(), String> {
+  crate::security::assert_trusted_window(&window)?;
   if window.label() == "zm_toast" || window.label().starts_with("zm_toast_") {
     let _ = window.close();
   }

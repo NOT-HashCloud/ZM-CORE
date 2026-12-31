@@ -2494,9 +2494,29 @@ pub async fn delete_guide_ai_thread(window: Window, thread_id: String) -> Result
   .map_err(|e| e.to_string())?
 }
 
+// FIX #300: removes only the latest question/answer turn when last_turn_only is true,
+// so clicking Undo Turn never wipes earlier turns in the saved chat.
+pub(crate) fn trim_guide_thread_messages(messages: &mut Vec<GuideChatMessage>, last_turn_only: bool) {
+  if !last_turn_only {
+    messages.clear();
+    return;
+  }
+  while messages.last().map(|m| m.role != "user").unwrap_or(false) {
+    messages.pop();
+  }
+  if messages.last().map(|m| m.role == "user").unwrap_or(false) {
+    messages.pop();
+  }
+}
+
 #[tauri::command]
-pub async fn clear_guide_ai_thread(window: Window, thread_id: String) -> Result<Option<GuideChatThread>, String> {
+pub async fn clear_guide_ai_thread(
+  window: Window,
+  thread_id: String,
+  last_turn_only: Option<bool>,
+) -> Result<Option<GuideChatThread>, String> {
   assert_trusted_window(&window)?;
+  let only_last = last_turn_only.unwrap_or(false);
   tauri::async_runtime::spawn_blocking(move || -> Result<Option<GuideChatThread>, String> {
     let _cg = match CHATS_LOCK.lock() {
       Ok(g) => g,
@@ -2506,7 +2526,7 @@ pub async fn clear_guide_ai_thread(window: Window, thread_id: String) -> Result<
     let mut updated = None;
     for t in &mut disk.threads {
       if t.id == thread_id.trim() {
-        t.messages.clear();
+        trim_guide_thread_messages(&mut t.messages, only_last);
         t.updated_sec = now_sec();
         updated = Some(t.clone());
         break;
@@ -3087,5 +3107,19 @@ mod tests {
     assert!(clean_picture("data:image/jpeg;base64,AAAA").is_ok());
     assert!(clean_picture("file:///C:/x.jpg").is_err());
     assert!(progress_rule(None, false).is_empty());
+  }
+
+  #[test]
+  fn undo_turn_keeps_earlier_messages() {
+    let msg = |role: &str, text: &str| GuideChatMessage {
+      role: role.into(), text: text.into(), ..Default::default()
+    };
+    let mut msgs = vec![msg("user", "q1"), msg("bot", "a1"), msg("user", "q2"), msg("bot", "a2")];
+    trim_guide_thread_messages(&mut msgs, true);
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0].text, "q1");
+    assert_eq!(msgs[1].text, "a1");
+    trim_guide_thread_messages(&mut msgs, false);
+    assert!(msgs.is_empty());
   }
 }

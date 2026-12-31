@@ -709,7 +709,7 @@ function renderWorkspaceLayouts() {
       `<div class="s5-r" style="gap:6px;">` +
       `<button type="button" class="btn btn-sm" style="height:25px;font-size:11px;" data-cz="quickJump">Ctrl+K</button>` +
       `<button type="button" class="btn btn-sm" style="height:25px;font-size:11px;" data-cz="hudToggle">HUD</button>` +
-      (clkTxt && clkTxt !== "--:--" ? `<span class="sec-sub" style="font-family:var(--font-mono);font-size:11px;">${escH(clkTxt)}</span>` : "") +
+      `<span class="sec-sub" id="zm-console-clock" style="font-family:var(--font-mono);font-size:11px;">${escH(clkTxt && clkTxt !== "--:--" ? clkTxt : "")}</span>` +
       `</div>`;
   }
 
@@ -2461,6 +2461,10 @@ document.addEventListener("visibilitychange", () => { syncLiveVideoPlayback(); }
 
 ZM.on("applyUi", () => { ensureGuideTabOrder(); applyTheme(); });
 ZM.on("renderAll", () => { ensureGuideTabOrder(); renderWorkspaceLayouts(); renderPage(); });
+ZM.on("clockTick", () => {
+  const el = $("zm-console-clock"), src = $("live-clock-txt");
+  if (el && src && src.textContent !== "--:--" && el.textContent !== src.textContent) el.textContent = src.textContent;
+});
 ZM.on("pageChange", (pid) => {
   ensureGuideTabOrder();
   syncLiveVideoPlayback();

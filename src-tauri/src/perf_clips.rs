@@ -370,8 +370,10 @@ pub(crate) fn scan_proc_ram_sync() -> (u32, Vec<TopProcItem>) {
   }
 }
 
+// FIX #301: enforce window-trust checks across all HUD, telemetry, and clip commands
 #[tauri::command]
-pub async fn get_perf_telemetry(state: State<'_, PerfClipsState>, include_procs: bool) -> Result<PerfTelemetry, String> {
+pub async fn get_perf_telemetry(window: tauri::Window, state: State<'_, PerfClipsState>, include_procs: bool) -> Result<PerfTelemetry, String> {
+  crate::security::assert_trusted_window(&window)?;
   let (prev_cpu, prev_at, prev_pct, cached_gpu, hud, act_game, act_player, cnt, note, tl) = {
     let g = state.0.lock().map_err(|e| e.to_string())?;
     let cg = g.gpu_cache.as_ref().and_then(|(ts, s)| if ts.elapsed() < SHARED_SAMPLE_GAP { Some(s.clone()) } else { None });
@@ -452,7 +454,8 @@ pub async fn get_perf_telemetry(state: State<'_, PerfClipsState>, include_procs:
 
 // FIX #64/#8: only closes ZM Core's own web tab. Other programs' memory is never touched.
 #[tauri::command]
-pub async fn free_up_resources(app: AppHandle) -> Result<FreeRamReport, String> {
+pub async fn free_up_resources(window: tauri::Window, app: AppHandle) -> Result<FreeRamReport, String> {
+  crate::security::assert_main_window(&window)?;
   let closed_tab = webdock::has_docked_site(&app);
   let (before_mb, _) = tauri::async_runtime::spawn_blocking(scan_proc_ram_sync)
     .await
@@ -909,6 +912,7 @@ pub fn toggle_overlay_from_hotkey(app: &AppHandle) {
 
 #[tauri::command]
 pub async fn sync_perf_overlay(
+  window: tauri::Window,
   app: AppHandle,
   hud: Option<OverlayHudStyle>,
   style: Option<OverlayHudStyle>,
@@ -941,6 +945,7 @@ pub async fn sync_perf_overlay(
   fit_w: Option<f64>,
   fit_h: Option<f64>,
 ) -> Result<bool, String> {
+  crate::security::assert_trusted_window(&window)?;
   let resolved = if let Some(h) = hud.or(style).or(config) {
     h
   } else {
@@ -979,7 +984,8 @@ pub async fn sync_perf_overlay(
 }
 
 #[tauri::command]
-pub async fn fit_overlay_bounds(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+pub async fn fit_overlay_bounds(window: tauri::Window, app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+  crate::security::assert_trusted_window(&window)?;
   let w_clamped = width.clamp(32.0, 1280.0);
   let h_clamped = height.clamp(18.0, 760.0);
   let Some(hud) = with_perf(&app, |g| {
@@ -994,7 +1000,8 @@ pub async fn fit_overlay_bounds(app: AppHandle, width: f64, height: f64) -> Resu
 }
 
 #[tauri::command]
-pub async fn control_overlay_drag(app: AppHandle, action: String) -> Result<(i32, i32), String> {
+pub async fn control_overlay_drag(window: tauri::Window, app: AppHandle, action: String) -> Result<(i32, i32), String> {
+  crate::security::assert_trusted_window(&window)?;
   if action == "start_drag" {
     let Some(ow) = app.get_window("zm_overlay") else { return Ok((0, 0)); };
     let Ok(hwnd) = ow.hwnd() else { return Ok((0, 0)); };
@@ -1984,7 +1991,8 @@ pub fn enforce_clip_storage_limit_for_app(app: &AppHandle) -> String {
 }
 
 #[tauri::command]
-pub async fn trigger_clip_capture(app: AppHandle, state: State<'_, PerfClipsState>, backend: String) -> Result<String, String> {
+pub async fn trigger_clip_capture(window: tauri::Window, app: AppHandle, state: State<'_, PerfClipsState>, backend: String) -> Result<String, String> {
+  crate::security::assert_trusted_window(&window)?;
   let (use_be, custom_fld): (String, String) = {
     let g = state.0.lock().map_err(|e| e.to_string())?;
     let b = if backend.trim().is_empty() || backend == "zm_native" { g.clip_backend.clone() } else { backend };
@@ -2043,6 +2051,7 @@ pub async fn trigger_clip_capture(app: AppHandle, state: State<'_, PerfClipsStat
 // FIX #77/#106: update ZM Core's clip settings without touching NVIDIA/Game Bar registry or JSON configs
 #[tauri::command]
 pub async fn sync_clips_config(
+  window: tauri::Window,
   app: AppHandle,
   state: State<'_, PerfClipsState>,
   backend: String,
@@ -2053,6 +2062,10 @@ pub async fn sync_clips_config(
   max_storage_gb: Option<u32>,
   storage_mode: Option<String>,
 ) -> Result<String, String> {
+  crate::security::assert_main_window(&window)?;
+  if !custom_folder.trim().is_empty() && crate::security::is_unc_or_network_path(&custom_folder) {
+    return Err("Network share (UNC) clip folders are blocked.".into());
+  }
   let clean_be = if backend.trim().is_empty() || backend == "zm_native" {
     "nvidia".to_string()
   } else {
@@ -2087,11 +2100,13 @@ fn norm_hk_cmp(s: &str) -> String {
 // FIX #76: register the new shortcut FIRST, and only unregister the old shortcut after registration succeeds
 #[tauri::command]
 pub fn rebind_perf_hotkeys(
+  window: tauri::Window,
   app: AppHandle,
   state: State<'_, PerfClipsState>,
   overlay_shortcut: String,
   clip_shortcut: String,
 ) -> Result<(), String> {
+  crate::security::assert_main_window(&window)?;
   let (old_ov, old_cl) = {
     let g = state.0.lock().map_err(|e| e.to_string())?;
     (g.overlay_hotkey.clone(), g.clip_hotkey.clone())
@@ -2315,7 +2330,11 @@ fn ensure_clips_http_server(app: &AppHandle) -> Option<(u16, String)> {
 }
 
 #[tauri::command]
-pub async fn list_saved_clips(app: AppHandle, custom_folder: String) -> Result<Vec<ClipEntry>, String> {
+pub async fn list_saved_clips(window: tauri::Window, app: AppHandle, custom_folder: String) -> Result<Vec<ClipEntry>, String> {
+  crate::security::assert_main_window(&window)?;
+  if !custom_folder.trim().is_empty() && crate::security::is_unc_or_network_path(&custom_folder) {
+    return Err("Network share (UNC) clip folders are blocked.".into());
+  }
   let server = ensure_clips_http_server(&app);
   let (eff_cf, cur_be) = with_perf(&app, |g| {
     let cf = if !custom_folder.trim().is_empty() {
@@ -2385,7 +2404,8 @@ pub async fn list_saved_clips(app: AppHandle, custom_folder: String) -> Result<V
 }
 
 #[tauri::command]
-pub async fn pick_clips_folder(app: AppHandle, state: State<'_, PerfClipsState>) -> Result<String, String> {
+pub async fn pick_clips_folder(window: tauri::Window, app: AppHandle, state: State<'_, PerfClipsState>) -> Result<String, String> {
+  crate::security::assert_main_window(&window)?;
   // FIX #11: pass main window HWND so folder dialog opens in front of pinned ZM Core window
   let owner = app
     .get_window("main")
@@ -2439,7 +2459,8 @@ pub async fn pick_clips_folder(app: AppHandle, state: State<'_, PerfClipsState>)
 
 // FIX #29/#79: open Explorer de-elevated and never create arbitrary directories from target_path
 #[tauri::command]
-pub async fn open_clip_in_explorer(app: AppHandle, target_path: Option<String>) -> Result<(), String> {
+pub async fn open_clip_in_explorer(window: tauri::Window, app: AppHandle, target_path: Option<String>) -> Result<(), String> {
+  crate::security::assert_main_window(&window)?;
   let raw = target_path.unwrap_or_default();
   let clean = raw.trim().trim_matches('"').replace('/', "\\");
   let fallback_dir = resolve_true_captures_dir_for_app(&app);

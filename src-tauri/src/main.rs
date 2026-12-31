@@ -710,4 +710,66 @@ mod tests {
   fn the_folder_name_matches_the_app_id() {
     assert!(include_str!("../tauri.conf.json").contains(&format!("\"identifier\": \"{}\"", APP_DATA_FOLDER)));
   }
+
+  #[test]
+  fn every_command_checks_which_window_called_it() {
+    let files = [
+      ("main.rs", include_str!("main.rs")),
+      ("autoclip.rs", include_str!("autoclip.rs")),
+      ("custom_ui.rs", include_str!("custom_ui.rs")),
+      ("game_watcher.rs", include_str!("game_watcher.rs")),
+      ("games.rs", include_str!("games.rs")),
+      ("guide_ai.rs", include_str!("guide_ai.rs")),
+      ("notify.rs", include_str!("notify.rs")),
+      ("oem_pizza.rs", include_str!("oem_pizza.rs")),
+      ("perf_clips.rs", include_str!("perf_clips.rs")),
+      ("ping.rs", include_str!("ping.rs")),
+      ("repack_watch.rs", include_str!("repack_watch.rs")),
+      ("screenshot.rs", include_str!("screenshot.rs")),
+      ("security.rs", include_str!("security.rs")),
+      ("support_report.rs", include_str!("support_report.rs")),
+      ("vault_io.rs", include_str!("vault_io.rs")),
+      ("webdock.rs", include_str!("webdock.rs")),
+      ("win_utils.rs", include_str!("win_utils.rs")),
+    ];
+    let mut checked = 0usize;
+    for (name, src) in files {
+      let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+      for chunk in prod.split("#[tauri::command]").skip(1) {
+        let fn_name = chunk.split("fn ").nth(1).and_then(|s| s.split('(').next()).unwrap_or("unknown");
+        let head: String = chunk.chars().take(1500).collect();
+        assert!(
+          head.contains("assert_trusted_window") || head.contains("assert_main_window"),
+          "{}::{} is missing a window trust check",
+          name,
+          fn_name
+        );
+        checked += 1;
+      }
+    }
+    assert!(checked >= 72);
+  }
+
+  #[test]
+  fn every_tab_exists_in_html_and_state_at_startup() {
+    let html = include_str!("../../ui/index.html");
+    let state_js = include_str!("../../ui/js/state.js");
+    for tab in ["home", "games", "web", "ping", "perf", "offline", "guide", "customize"] {
+      assert!(
+        html.contains(&format!("id=\"page-{}\"", tab)),
+        "ui/index.html is missing #page-{} at startup",
+        tab
+      );
+      assert!(
+        html.contains(&format!("data-page=\"{}\"", tab)),
+        "ui/index.html is missing nav button for {} at startup",
+        tab
+      );
+      assert!(
+        state_js.contains(&format!("\"{}\"", tab)) && state_js.contains(&format!("id: \"{}\"", tab)),
+        "ui/js/state.js is missing {} in VALID_PAGES or NAV_TABS_META",
+        tab
+      );
+    }
+  }
 }

@@ -4,7 +4,7 @@
 //                tile shape, static/glow finish), and Focus-Paused Live Wallpapers (changeable L2 pause mode).
 window.STORE_KEY = "zm_core_v30_state";
 
-window.VALID_PAGES = ["home", "games", "web", "ping", "perf", "offline", "customize"];
+window.VALID_PAGES = ["home", "games", "web", "ping", "perf", "offline", "guide", "customize"];
 window.VALID_LAYOUT_MODES = ["classic", "discord", "topbar", "dock", "console", "edgesheet", "hub", "rightbar", "floatrail", "focus"];
 
 window.NAV_TABS_META = [
@@ -14,7 +14,8 @@ window.NAV_TABS_META = [
   { id: "ping",      label: "Ping Tester",   hotkey: "Alt+4" },
   { id: "perf",      label: "Perf & Clips",  hotkey: "Alt+5" },
   { id: "offline",   label: "Offline Games", hotkey: "Alt+6" },
-  { id: "customize", label: "Customize",     hotkey: "Alt+7" }
+  { id: "guide",     label: "Guide AI",      hotkey: "Alt+7" },
+  { id: "customize", label: "Customize",     hotkey: "Alt+8" }
 ];
 
 window.BUILTIN_THEMES = [
@@ -117,7 +118,7 @@ window.DEFAULT_STATE = {
     surfaceLift: 1,
     uiScale: 100,
     navMode: "left",
-    tabOrder: ["home", "games", "web", "ping", "perf", "offline", "customize"],
+    tabOrder: ["home", "games", "web", "ping", "perf", "offline", "guide", "customize"],
     hiddenTabs: [],
     activePhotoId: "",
     photoMode: "full",
@@ -149,9 +150,15 @@ function zmMigrateState(st) {
   delete st.vault;
   delete st.vaultUnlocked;
   delete st.ui.showVault;
-  if (!window.VALID_PAGES.includes(st.activePage) && st.activePage !== "guide") st.activePage = "home";
+  if (!window.VALID_PAGES.includes(st.activePage)) st.activePage = "home";
   const order = Array.isArray(st.ui.tabOrder) ? st.ui.tabOrder.filter((t) => window.VALID_PAGES.includes(t)) : [];
-  window.VALID_PAGES.forEach((p) => { if (!order.includes(p)) order.push(p); });
+  window.VALID_PAGES.forEach((p) => {
+    if (!order.includes(p)) {
+      const cIdx = p === "guide" ? order.indexOf("customize") : -1;
+      if (cIdx >= 0) order.splice(cIdx, 0, p);
+      else order.push(p);
+    }
+  });
   st.ui.tabOrder = order;
   st.ui.hiddenTabs = Array.isArray(st.ui.hiddenTabs) ? st.ui.hiddenTabs.filter((t) => window.VALID_PAGES.includes(t)) : [];
 

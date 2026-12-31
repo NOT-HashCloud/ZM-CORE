@@ -1549,7 +1549,8 @@ fn modes_for(d: &Detected) -> Vec<OemPowerModeOption> {
 }
 
 #[tauri::command]
-pub async fn detect_oem_device_profile(override_vendor: Option<String>) -> Result<OemDeviceProfile, String> {
+pub async fn detect_oem_device_profile(window: tauri::Window, override_vendor: Option<String>) -> Result<OemDeviceProfile, String> {
+  crate::security::assert_trusted_window(&window)?;
   tauri::async_runtime::spawn_blocking(move || {
     let wanted = override_vendor.unwrap_or_default().trim().to_ascii_lowercase();
     let bridge_ready = is_process_admin() || is_named_mutex_held(HW_BRIDGE_MUTEX_NAME);
@@ -1649,8 +1650,9 @@ fn spawn_desktop_mode_osd(app: &AppHandle, software: &str, mode: &OemPowerModeOp
 
 #[tauri::command]
 pub async fn apply_oem_power_mode(
-  app: AppHandle, mode_id: String, tier: Option<String>, software_name: Option<String>, vendor_id: Option<String>,
+  window: tauri::Window, app: AppHandle, mode_id: String, tier: Option<String>, software_name: Option<String>, vendor_id: Option<String>,
 ) -> Result<String, String> {
+  crate::security::assert_trusted_window(&window)?;
   let _ = (tier, software_name, vendor_id);
   let (software, mode, confirmed) = tauri::async_runtime::spawn_blocking(move || -> Result<(String, OemPowerModeOption, bool), String> {
     let _changing = MODE_CHANGE_LOCK.try_lock().map_err(|_| "A mode change is already in progress.".to_string())?;
