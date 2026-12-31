@@ -71,6 +71,9 @@ pub struct FloatingSiteInfo {
   pub title: String,
   pub url: String,
   pub always_on_top: bool,
+  pub shield_on: bool,
+  pub shield_site_off: bool,
+  pub shield_blocked: u32,
 }
 
 #[derive(Default, Clone)]
@@ -152,14 +155,38 @@ fn let_it_sleep(w: &tauri::Window) {
   }
 }
 
-// FIX #257: what the Shield button shows. With toggle_site it is switched on or off for the open site.
+fn reload_all_web_windows(app: &AppHandle) {
+  for (lbl, w) in app.windows() {
+    if lbl.starts_with("wv_site_") {
+      let was_hidden = !w.is_visible().unwrap_or(true);
+      web_engine::wake(&w);
+      let _ = w.eval("window.location.reload()");
+      if was_hidden {
+        let_it_sleep(&w);
+      }
+    }
+  }
+}
+
+// FIX #257/#307: what the Shield button shows for either the docked tab or a specific floated window.
 #[tauri::command]
-pub async fn web_shield(window: Window, app: AppHandle, toggle_site: bool) -> Result<adshield::ShieldStatus, String> {
+pub async fn web_shield(
+  window: Window,
+  app: AppHandle,
+  toggle_site: bool,
+  target_label: Option<String>,
+) -> Result<adshield::ShieldStatus, String> {
   assert_trusted_window(&window)?;
-  let label = with_dock(&app, |d| d.label.clone());
+  let req_lbl = target_label.unwrap_or_default().trim().to_string();
+  let label = if req_lbl.starts_with("wv_site_") {
+    req_lbl
+  } else {
+    with_dock(&app, |d| d.label.clone())
+  };
   if toggle_site {
     adshield::toggle_site(&label)?;
-    if let Some(w) = docked_window(&app) {
+    if let Some(w) = app.get_window(&label) {
+      web_engine::wake(&w);
       let _ = w.eval("window.location.reload()");
     }
   }
@@ -190,7 +217,7 @@ pub async fn get_web_prefs(window: Window) -> Result<WebPrefs, String> {
 
 // Returns true when ZM Core must restart before the change works.
 #[tauri::command]
-pub async fn set_web_prefs(window: Window, ad_block: bool, lite: bool, sleep: bool) -> Result<bool, String> {
+pub async fn set_web_prefs(window: Window, app: AppHandle, ad_block: bool, lite: bool, sleep: bool) -> Result<bool, String> {
   assert_trusted_window(&window)?;
   let before = read_web_prefs();
   let next = WebPrefs { ad_block, lite, sleep };
@@ -198,7 +225,8 @@ pub async fn set_web_prefs(window: Window, ad_block: bool, lite: bool, sleep: bo
   std::fs::write(web_prefs_path(), json).map_err(|e| e.to_string())?;
   SLEEP_ON.store(sleep, std::sync::atomic::Ordering::SeqCst);
   if before.ad_block != ad_block {
-    adshield::set_on(ad_block);
+    let app_cl = app.clone();
+    adshield::set_on_and_then(ad_block, move || reload_all_web_windows(&app_cl));
   }
   Ok(prefs_at_start().lite != lite)
 }
@@ -604,6 +632,7 @@ fn undock_current(app: &AppHandle, start_on_top: bool) -> Result<String, String>
       title: base_title,
       url,
       always_on_top: start_on_top,
+      ..Default::default()
     });
   });
   Ok(label)
@@ -652,10 +681,16 @@ pub async fn web_nav(
     return undock_current(&app, want_top);
   }
   if nav_action == "list_floats" {
-    let alive = with_dock(&app, |d| {
+    let mut alive = with_dock(&app, |d| {
       d.floating.retain(|f| app.get_window(&f.label).is_some());
       d.floating.clone()
     });
+    for f in &mut alive {
+      let st = adshield::status(&f.label);
+      f.shield_on = st.on && !st.site.is_empty();
+      f.shield_site_off = st.site_off;
+      f.shield_blocked = st.blocked;
+    }
     return serde_json::to_string(&alive).map_err(|e| e.to_string());
   }
   if nav_action == "toggle_float_top" {

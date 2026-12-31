@@ -12,7 +12,7 @@ const CSS = `
 .gw-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px; }
 .gw-kpi { background:rgba(255,255,255,0.025); border:1px solid var(--line); border-radius:var(--radius); padding:9px 11px; display:flex; flex-direction:column; gap:2px; }
 .gw-kpi-val { font-size:16px; font-weight:800; font-family:var(--font-mono); color:var(--ink); }
-.gw-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:10px; }
+.gw-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr)); gap:10px; }
 .gw-card { background:rgba(255,255,255,0.028); border:1px solid var(--line); border-radius:var(--radius); padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
 .gw-card.done { border-color:rgba(34,197,94,0.52); background:rgba(34,197,94,0.05); }
 .gw-card.live { border-color:var(--accent); background:rgba(var(--accent-rgb),0.07); }
@@ -187,13 +187,21 @@ function homeBlock(id) {
   return host;
 }
 
+// FIX #309: only rewrite Home chart/banner DOM while on Home and only when rendered HTML actually changed.
+function setHtmlIfChanged(el, html) {
+  if (el && el.dataset.gwSig !== html) {
+    el.dataset.gwSig = html;
+    el.innerHTML = html;
+  }
+}
+
 function renderHomeWatcherBanner() {
   injectCss();
   const home = $("page-home");
-  if (!home) return;
-  homeBlock("gw-home-banner-host").innerHTML = renderBannerHtml(report.active, report.prompt);
-  homeBlock("gw-home-today").innerHTML = todayCardHtml();
-  homeBlock("gw-home-week").innerHTML = weekCardHtml();
+  if (!home || (state && state.activePage !== "home")) return;
+  setHtmlIfChanged(homeBlock("gw-home-banner-host"), renderBannerHtml(report.active, report.prompt));
+  setHtmlIfChanged(homeBlock("gw-home-today"), todayCardHtml());
+  setHtmlIfChanged(homeBlock("gw-home-week"), weekCardHtml());
 }
 
 function updateSubNavLivePill() {

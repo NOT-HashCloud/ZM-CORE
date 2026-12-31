@@ -787,4 +787,45 @@ mod tests {
     let iss = include_str!("../../setup_zm_core_update.iss");
     assert!(iss.contains("MODULES eq LibreHardwareMonitorLib.dll"));
   }
+
+  #[test]
+  fn compression_reset_look_and_home_dom_guards_exist() {
+    let sec_rs = include_str!("security.rs");
+    assert!(sec_rs.contains("\"--compressed\""));
+    let cv_js = include_str!("../../ui/js/customize_vault.js");
+    assert!(cv_js.contains("fontScale: 100, density: \"normal\""));
+    let gw_js = include_str!("../../ui/js/game_watcher.js");
+    assert!(gw_js.contains("el.dataset.gwSig !== html"));
+    let web_js = include_str!("../../ui/js/websites.js");
+    assert!(web_js.contains("toggleFloatShield"));
+  }
+
+  #[test]
+  fn toolbar_forms_never_underdeclare_child_min_width() {
+    let web_js = include_str!("../../ui/js/websites.js");
+    assert!(!web_js.contains("min-width:160px"));
+    assert!(!web_js.contains("min-width:150px"));
+    assert!(web_js.contains(".web-url-form") && web_js.contains("min-width:min(100%, 190px)"));
+    assert!(web_js.contains(".url-inp") && web_js.contains("min-width:0"));
+    let app_css = include_str!("../../ui/css/app.css");
+    assert!(app_css.contains("flex-shrink: 0;"));
+    let gai_js = include_str!("../../ui/js/guide_ai.js");
+    assert!(gai_js.contains("flex:1 1 180px;min-width:0;"));
+    let games_js = include_str!("../../ui/js/games.js");
+    assert!(games_js.contains("flex:2 1 150px;min-width:0;"));
+    let perf_js = include_str!("../../ui/js/perf_clips.js");
+    assert!(perf_js.contains("min-width:min(100%,260px)"));
+  }
+
+  #[test]
+  fn narrow_grids_and_scrollbars_do_not_overflow_horizontally() {
+    let app_css = include_str!("../../ui/css/app.css");
+    assert!(app_css.contains("::-webkit-scrollbar-corner { background: transparent; }"));
+    assert!(app_css.contains("overflow-x: hidden;"));
+    assert!(!app_css.contains("grid-template-columns: 1fr;"));
+    let gai_js = include_str!("../../ui/js/guide_ai.js");
+    assert!(!gai_js.contains("grid-template-columns:1fr;"));
+    assert!(gai_js.contains("grid-template-columns:minmax(0,1fr);"));
+    assert!(gai_js.contains("id=\"gai-game-sel\" style=\"flex:1 1 185px;min-width:0;max-width:100%;\""));
+  }
 }

@@ -72,13 +72,13 @@ const CSS_TEXT = [
 ".proc-row { display:flex; align-items:center; justify-content:space-between; padding:5px 8px; border-radius:6px; background:rgba(0,0,0,0.24); border:1px solid rgba(255,255,255,0.05); font-size:11.5px; }",
 ".live-pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:99px; font-size:11px; font-weight:700; border:1px solid var(--line); background:rgba(255,255,255,0.04); color:var(--ink-soft); }",
 ".live-pill.on { border-color:rgba(34,197,94,0.5); background:rgba(34,197,94,0.14); color:var(--ok); }",
-".op-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(295px,1fr)); gap:10px; }",
+".op-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,295px),1fr)); gap:10px; }",
 ".op-card { background:rgba(255,255,255,0.028); border:1px solid var(--line); border-radius:var(--radius); padding:11px; display:flex; flex-direction:column; gap:8px; transition:border-color 0.14s ease; }",
 ".op-card:hover { border-color:rgba(var(--accent-rgb),0.55); }",
 ".op-card.off { opacity:0.62; }",
 ".evt-wrap { display:flex; flex-wrap:wrap; gap:5px; }",
 ".tl-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; border-radius:7px; background:rgba(0,0,0,0.26); border:1px solid var(--line); font-size:11.5px; }",
-".clip-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(235px,1fr)); gap:10px; }",
+".clip-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,235px),1fr)); gap:10px; }",
 ".clip-card { background:rgba(255,255,255,0.03); border:1px solid var(--line); border-radius:calc(var(--radius)*0.85); padding:10px; display:flex; flex-direction:column; gap:7px; transition:border-color 0.14s ease; }",
 ".clip-card:hover { border-color:rgba(var(--accent-rgb),0.55); }"
 ].join("\n");
@@ -371,8 +371,8 @@ page.innerHTML =
 '<span class="sec-title" style="margin-left:4px;">Storage Cap:</span>' +
 '<select class="sel" id="pf-clip-limit" data-onchange="updateClipsSettings()" style="padding:5px 9px;font-size:12px;" title="Max space for saved clips">' + limOptsHtml + '</select>' +
 '<select class="sel" id="pf-clip-limit-mode" data-onchange="updateClipsSettings()" style="padding:5px 9px;font-size:12px;" title="Action when storage cap is reached">' + modeOptsHtml + '</select></div>' +
-'<form data-onsubmit="quickAddGameToOutplayed(event)" class="fx-r" style="flex:1;justify-content:flex-end;min-width:280px;">' +
-'<input type="text" class="inp" id="op-quick-game-inp" placeholder="LoL, TFT, CS2, 2XKO, EA FC or Souls" style="width:210px;padding:4px 8px;font-size:11.5px;" />' +
+'<form data-onsubmit="quickAddGameToOutplayed(event)" class="fx-r" style="flex:1 1 260px;justify-content:flex-end;min-width:min(100%,260px);">' +
+'<input type="text" class="inp" id="op-quick-game-inp" placeholder="LoL, TFT, CS2, 2XKO, EA FC or Souls" style="flex:1 1 165px;min-width:0;padding:4px 8px;font-size:11.5px;" />' +
 '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--ink-soft);cursor:pointer;" title="Treat this game as a Souls boss-fight game (Start/Stop Recording)"><input type="checkbox" id="op-quick-souls-chk" />Boss Game</label>' +
 '<button type="submit" class="btn btn-sm">Add Game</button></form></div>' +
 '<div class="sec-sub" id="pf-recorder-help"></div>' +

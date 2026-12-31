@@ -18,7 +18,7 @@ const DEFAULT_SOURCES = [
 
 const CSS = `
 .rw-subnav { display:flex; align-items:center; gap:6px; margin-bottom:10px; }
-.rw-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(285px,1fr)); gap:10px; }
+.rw-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,285px),1fr)); gap:10px; }
 .rw-card { background:rgba(255,255,255,0.03); border:1px solid var(--line); border-radius:var(--radius); padding:10px 12px; display:flex; flex-direction:column; gap:7px; }
 .rw-card.hit { border-color:rgba(34,197,94,0.65); background:rgba(34,197,94,0.07); }
 .rw-badge { display:inline-flex; align-items:center; gap:5px; padding:2px 7px; border-radius:6px; font-size:10.5px; font-weight:700; border:1px solid var(--line); }

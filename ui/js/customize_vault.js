@@ -311,7 +311,7 @@ const CSS = [
   ".lay-mock { height:50px; border-radius:6px; background:rgba(0,0,0,0.36); border:1px solid var(--line); display:flex; overflow:hidden; }",
 
   "/* Wallpaper Cards */",
-  ".wp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(246px,1fr)); gap:10px; }",
+  ".wp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,246px),1fr)); gap:10px; }",
   ".wp-card { background:rgba(255,255,255,0.025); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; display:flex; flex-direction:column; }",
   ".wp-card:hover { border-color:rgba(255,255,255,0.24); }",
   ".wp-media { position:relative; width:100%; aspect-ratio:16/9; background:#070a0f; overflow:hidden; }",
@@ -2300,10 +2300,10 @@ const CLICK = {
   classicPreset: () => {
     openGroupId = "";
     Object.assign(state.ui, {
-      layoutMode: "classic", fontPreset: "system", tabStyle: "pill", cardFinish: "matte",
+      layoutMode: "classic", fontPreset: "system", fontScale: 100, density: "normal", tabStyle: "pill", cardFinish: "matte",
       themeId: "geforce", accent: "#76b900", bg: "#090d14", radius: 10, surfaceLift: 1, borderStrength: 10
     });
-    commit("Restored Standard Sidebar layout and default palette.");
+    commit("Restored Standard Sidebar layout, default scale, and default palette.");
   },
   pickPhoto: () => window.pickPhotoForTheme(),
   pickLiveVideo: () => pickLocalLiveVideo(),

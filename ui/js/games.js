@@ -272,9 +272,9 @@ function injectDom() {
 <div class="sec-title" style="margin-bottom:4px;">Websites</div>
 <div id="gm-suggested-box" style="margin-bottom:8px;"></div>
 <div id="gm-sites-checklist" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;"></div>
-<div style="display:flex;gap:5px;">
-<input type="text" class="inp" id="gm-inline-site-name" placeholder="Name" style="width:140px;" />
-<input type="text" class="inp" id="gm-inline-site-url" placeholder="https://..." style="flex:1;" />
+<div style="display:flex;flex-wrap:wrap;gap:5px;">
+<input type="text" class="inp" id="gm-inline-site-name" placeholder="Name" style="flex:1 1 110px;min-width:0;" />
+<input type="text" class="inp" id="gm-inline-site-url" placeholder="https://..." style="flex:2 1 150px;min-width:0;" />
 <button type="button" class="btn btn-sm" data-gm="addSite">+ Add</button>
 </div>
 </div>

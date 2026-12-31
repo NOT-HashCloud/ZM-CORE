@@ -33,7 +33,7 @@ const SUGGESTIONS = [
 ];
 const CSS = `
 .off-top-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
-.off-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(275px,1fr)); gap:var(--pad); }
+.off-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,275px),1fr)); gap:var(--pad); }
 .off-card { background:rgba(255,255,255,0.03); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; display:flex; flex-direction:column; transition:border-color 0.14s ease; }
 .off-card:hover { border-color:rgba(var(--accent-rgb),0.55); }
 .off-banner { height:88px; background-size:cover; background-position:center; position:relative; display:flex; align-items:flex-end; justify-content:space-between; padding:8px 10px; border-bottom:1px solid var(--line); }

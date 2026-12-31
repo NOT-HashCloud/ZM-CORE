@@ -15,8 +15,9 @@ const CSS = `
 .wtab.active { background:rgba(var(--accent-rgb),0.16); border-color:var(--accent); color:var(--ink); font-weight:600; }
 .web-toolbar { background:rgba(var(--bg-card-rgb),0.88); border-bottom:1px solid var(--line); padding:5px 10px; display:flex; align-items:center; gap:6px; flex-shrink:0; flex-wrap:wrap; }
 .web-floats-bar { background:rgba(0,0,0,0.34); border-bottom:1px solid var(--line); padding:5px 10px; display:flex; align-items:center; gap:8px; flex-shrink:0; flex-wrap:wrap; font-size:11.5px; }
-.float-pill { display:inline-flex; align-items:center; gap:5px; padding:3px 7px; border-radius:calc(var(--radius)*0.65); background:rgba(255,255,255,0.04); border:1px solid var(--line); }
-.url-inp { flex:1; min-width:150px; height:26px; background:rgba(0,0,0,0.38); border:1px solid var(--line); border-radius:calc(var(--radius)*0.65); padding:0 10px; font-family:var(--font-mono); font-size:11.5px; color:var(--ink); }
+.float-pill { display:inline-flex; flex-wrap:wrap; max-width:100%; align-items:center; gap:5px; padding:3px 7px; border-radius:calc(var(--radius)*0.65); background:rgba(255,255,255,0.04); border:1px solid var(--line); }
+.web-url-form { display:flex; align-items:center; flex:1 1 220px; min-width:min(100%, 190px); gap:5px; }
+.url-inp { flex:1 1 0%; min-width:0; width:0; height:26px; background:rgba(0,0,0,0.38); border:1px solid var(--line); border-radius:calc(var(--radius)*0.65); padding:0 10px; font-family:var(--font-mono); font-size:11.5px; color:var(--ink); }
 .url-inp:focus { border-color:var(--accent); }
 #web-stage { flex:1; position:relative; background:#080a0e; min-height:0; width:100%; }
 .web-empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; color:var(--ink-soft); text-align:center; padding:20px; }
@@ -95,7 +96,7 @@ function injectDom() {
     page.innerHTML = `<div class="web-filter-bar" id="web-game-filters"></div>
 <div class="web-tabs-bar" id="web-site-tabs"></div>
 <div class="web-toolbar">${navBtn("back", "Back")}${navBtn("forward", "Forward")}${navBtn("reload", "Reload")}
-<form id="web-url-form" style="display:flex;flex:1;gap:5px;min-width:160px;">
+<form id="web-url-form" class="web-url-form">
 <input type="text" class="url-inp" id="web-url-bar" placeholder="Type an address or search" />
 <button type="submit" class="btn btn-sm">Go</button>
 </form>
@@ -167,23 +168,28 @@ function paintFloatsBar() {
   if (!bar) return;
   if (!floatingWindows.length) {
     bar.style.display = "none";
-    bar.innerHTML = "";
+    if (bar.dataset.sig) { bar.dataset.sig = ""; bar.innerHTML = ""; }
     return;
   }
   bar.style.display = "flex";
-  bar.innerHTML = `<span class="sec-sub" style="font-weight:600;">Floating (${floatingWindows.length}):</span>` +
+  const html = `<span class="sec-sub" style="font-weight:600;">Floating (${floatingWindows.length}):</span>` +
     floatingWindows.map((f) => {
       const siteMatch = state.sites.find((s) => webAddress(s.url) === webAddress(f.url));
       const disp = (siteMatch && siteMatch.name) || f.title || hostName(f.url) || "Website";
       const onTop = Boolean(f.always_on_top);
+      const shBtn = f.shield_on
+        ? `<button type="button" class="btn btn-sm ${!f.shield_site_off ? "active" : ""}" style="height:21px;padding:0 7px;font-size:10.5px;" data-web="toggleFloatShield" data-label="${esc(f.label)}" title="Toggle Ad Shield for this floating site">${f.shield_site_off ? "Shield: Off" : ("Shield: " + (Number(f.shield_blocked) || 0))}</button>`
+        : "";
       return `<div class="float-pill">` +
         `<span style="font-weight:600;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(disp)}</span>` +
+        shBtn +
         `<button type="button" class="btn btn-sm ${onTop ? "btn-accent active" : ""}" style="height:21px;padding:0 7px;font-size:10.5px;" data-web="toggleFloatTop" data-label="${esc(f.label)}" title="Toggle Keep on Top for this floating window">Keep on Top: ${onTop ? "On" : "Off"}</button>` +
         `<button type="button" class="btn btn-sm" style="height:21px;padding:0 7px;font-size:10.5px;" data-web="focusFloat" data-label="${esc(f.label)}" title="Bring floating window to front">Focus</button>` +
         `<button type="button" class="btn btn-sm" style="height:21px;padding:0 7px;font-size:10.5px;" data-web="dockFloat" data-label="${esc(f.label)}" title="Move back inside ZM Core">Dock</button>` +
         `<button type="button" class="btn btn-sm" style="height:21px;padding:0 6px;font-size:11px;" data-web="closeFloat" data-label="${esc(f.label)}" title="Close floating window">&times;</button>` +
         `</div>`;
     }).join("");
+  if (bar.dataset.sig !== html) { bar.dataset.sig = html; bar.innerHTML = html; }
 }
 
 function paintStage(message) {
@@ -195,8 +201,12 @@ function paintStage(message) {
     else if (floating) {
       const fInfo = floatingWindows.find((f) => f.label === floatLabel);
       const onTop = Boolean(fInfo && fInfo.always_on_top);
+      const shBtn = fInfo && fInfo.shield_on
+        ? `<button type="button" class="btn btn-sm ${!fInfo.shield_site_off ? "active" : ""}" data-web="toggleFloatShield" data-label="${esc(floatLabel)}">${fInfo.shield_site_off ? "Shield: Off Here" : ("Shield: " + (Number(fInfo.shield_blocked) || 0) + " Blocked")}</button>`
+        : "";
       text = (current.name || "This site") + " is open in its own window.";
       html =
+        shBtn +
         `<button type="button" class="btn btn-sm ${onTop ? "btn-accent active" : ""}" data-web="toggleFloatTop" data-label="${esc(floatLabel)}">Keep on Top: ${onTop ? "On" : "Off"}</button>` +
         `<button type="button" class="btn btn-sm" data-web="focusFloat" data-label="${esc(floatLabel)}">Show Window</button>` +
         `<button type="button" class="btn btn-accent btn-sm" data-web="dock">Bring It Back Here</button>`;
@@ -205,8 +215,8 @@ function paintStage(message) {
     else if (!opened && current.url) { text = (current.name || "The site") + " is closed."; html = '<button type="button" class="btn btn-accent btn-sm" data-web="dock">Open Again</button>'; }
     else text = "Opening " + (current.name || "website") + "...";
   }
-  title.textContent = text;
-  actions.innerHTML = html;
+  if (title.textContent !== text) title.textContent = text;
+  if (actions.dataset.sig !== html) { actions.dataset.sig = html; actions.innerHTML = html; }
 }
 
 // ======================= AD SHIELD (#257) =======================
@@ -223,7 +233,9 @@ async function refreshShield(toggleSite) {
   if (toggleSite) setStatus("Shield is " + (s.site_off ? "off" : "on") + " for " + s.site + ".");
 }
 setInterval(() => {
-  if (state.activePage === "web" && opened && !floating && !document.hidden) refreshShield(false);
+  if (state.activePage !== "web" || document.hidden) return;
+  if (opened && !floating) refreshShield(false);
+  if (floatingWindows.length) refreshFloatsBar();
 }, 3000);
 
 // ======================= WEBSITE WINDOW =======================
@@ -509,6 +521,14 @@ const CLICK = {
   reopen: (d) => reopenHistory(Number(d.idx)),
   float: () => window.floatCurrentSite(),
   toggleFloatTop: (d) => window.toggleFloatingSiteTop(d.label),
+  toggleFloatShield: async (d) => {
+    if (!d.label) return;
+    const r = await tryRust("web_shield", { toggleSite: true, targetLabel: d.label });
+    if (!r.ok) { setStatus("The shield could not be changed: " + r.error); return; }
+    const s = r.value || {};
+    await refreshFloatsBar();
+    setStatus("Shield is " + (s.site_off ? "off" : "on") + " for " + (s.site || "this site") + ".");
+  },
   focusFloat: (d) => { if (d.label) tryRust("web_nav", { navAction: "focus_float", targetUrl: d.label }); },
   dockFloat: (d) => dockFloatingWindow(d.label),
   closeFloat: async (d) => {

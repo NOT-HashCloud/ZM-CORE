@@ -6,9 +6,9 @@
 "use strict";
 
 const CSS = `
-.gai-shell { display:grid; grid-template-columns:220px minmax(0,1fr); gap:10px; align-items:start; }
-@media (max-width: 760px) { .gai-shell { grid-template-columns:1fr; } }
-.gai-side { display:flex; flex-direction:column; gap:8px; max-height:590px; }
+.gai-shell { display:grid; grid-template-columns:220px minmax(0,1fr); gap:10px; align-items:start; min-width:0; }
+@media (max-width: 760px) { .gai-shell { grid-template-columns:minmax(0,1fr); } }
+.gai-side { display:flex; flex-direction:column; gap:8px; max-height:590px; min-width:0; }
 .gai-threads { display:flex; flex-direction:column; gap:4px; max-height:390px; overflow-y:auto; padding-right:2px; }
 .gai-th-btn { width:100%; text-align:left; background:rgba(255,255,255,0.025); border:1px solid var(--line); border-radius:7px; padding:7px 8px; color:var(--ink); cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:6px; }
 .gai-th-btn:hover { border-color:rgba(255,255,255,0.24); background:rgba(255,255,255,0.045); }
@@ -21,7 +21,7 @@ const CSS = `
 .gai-msg.user { background:rgba(var(--accent-rgb),0.12); border-color:rgba(var(--accent-rgb),0.42); align-self:flex-end; max-width:86%; }
 .gai-msg.bot { background:rgba(255,255,255,0.032); align-self:flex-start; max-width:94%; }
 .gai-meta { font-size:10px; color:var(--ink-muted); margin-top:5px; font-family:var(--font-mono); }
-.gai-code { font-family:var(--font-mono); font-size:11.5px; padding:1px 5px; border-radius:4px; background:rgba(0,0,0,0.42); border:1px solid var(--line); color:var(--accent); }
+.gai-code { font-family:var(--font-mono); font-size:11.5px; padding:1px 5px; border-radius:4px; background:rgba(0,0,0,0.42); border:1px solid var(--line); color:var(--accent); overflow-wrap:anywhere; }
 .gai-drawer { display:none; flex-direction:column; gap:7px; border-top:1px solid var(--line); padding-top:8px; }
 .gai-drawer.open { display:flex; }
 `;
@@ -356,16 +356,16 @@ ${dbBadge}
 ${msgs.length ? `<button type="button" class="btn btn-sm" data-gai="undoTurn" title="Remove only the last question and answer" ${busy ? "disabled" : ""}>Undo Turn</button><button type="button" class="btn btn-sm" data-gai="clearThread" title="Clear all messages in this chat" ${busy ? "disabled" : ""}>Clear Chat</button>` : ""}
 </div></div>
 
-<div style="display:flex;gap:6px;flex-wrap:wrap;">
-<select class="sel" id="gai-game-sel" style="min-width:215px;">${gameOptionsHtml(curGame)}</select>
-<input type="text" class="inp" id="gai-game-custom" dir="auto" value="${escH(curGame)}" placeholder="Or type any game title (leave blank for Auto-Detect)..." style="flex:1;min-width:180px;" />
+<div style="display:flex;gap:6px;flex-wrap:wrap;min-width:0;">
+<select class="sel" id="gai-game-sel" style="flex:1 1 185px;min-width:0;max-width:100%;">${gameOptionsHtml(curGame)}</select>
+<input type="text" class="inp" id="gai-game-custom" dir="auto" value="${escH(curGame)}" placeholder="Or type any game title (leave blank for Auto-Detect)..." style="flex:1 1 165px;min-width:0;max-width:100%;" />
 </div>
 
 <div class="gai-drawer ${(showGameNote || Boolean(savedGameNote && showGameNote)) ? "open" : ""}" id="gai-gamenote-box">
 <div class="sec-sub">Saved progress / build memory for <strong>${escH(curGame || "the selected game")}</strong> (automatically included in future chats for this game):</div>
-<div style="display:flex;gap:6px;flex-wrap:wrap;">
-<input type="text" class="inp" id="gai-progress-inp" dir="auto" value="${escH(savedProgress)}" placeholder="How far you are: chapter, area or last boss" style="flex:1;min-width:200px;" />
-<input type="text" class="inp" id="gai-gamenote-inp" dir="auto" value="${escH(savedGameNote)}" placeholder="Build and notes, e.g. Level 64 Dex/Bleed Nagakiba +14" style="flex:1;min-width:200px;" />
+<div style="display:flex;gap:6px;flex-wrap:wrap;min-width:0;">
+<input type="text" class="inp" id="gai-progress-inp" dir="auto" value="${escH(savedProgress)}" placeholder="How far you are: chapter, area or last boss" style="flex:1 1 165px;min-width:0;max-width:100%;" />
+<input type="text" class="inp" id="gai-gamenote-inp" dir="auto" value="${escH(savedGameNote)}" placeholder="Build and notes, e.g. Level 64 Dex/Bleed Nagakiba +14" style="flex:1 1 165px;min-width:0;max-width:100%;" />
 <button type="button" class="btn btn-accent btn-sm" data-gai="saveGameNote">Save Note</button>
 </div>
 </div>
@@ -387,8 +387,8 @@ ${hasCustomKey ? `<button type="button" class="btn btn-sm" data-gai="clearKeys">
 <div class="gai-log" id="gai-log">${logHtml}</div>
 
 ${shotHtml()}
-<form id="gai-form" class="card" style="display:flex;gap:6px;padding:9px 11px;">
-<input type="text" class="inp" id="gai-inp" dir="auto" value="${escH(typedQuestion)}" placeholder="Ask a walkthrough step, build question, save path, crash fix, or follow-up..." style="flex:1;" ${busy ? "disabled" : ""} />
+<form id="gai-form" class="card" style="display:flex;flex-wrap:wrap;gap:6px;padding:9px 11px;">
+<input type="text" class="inp" id="gai-inp" dir="auto" value="${escH(typedQuestion)}" placeholder="Ask a walkthrough step, build question, save path, crash fix, or follow-up..." style="flex:1 1 180px;min-width:0;" ${busy ? "disabled" : ""} />
 <button type="button" class="btn" data-gai="shot" title="Hides ZM Core for a second and takes one picture of the game. You can also paste a picture with Ctrl+V." ${busy ? "disabled" : ""}>Screenshot</button>
 <button type="submit" class="btn btn-accent" ${busy ? "disabled" : ""}>${busy ? "Searching DB..." : "Ask"}</button>
 </form>

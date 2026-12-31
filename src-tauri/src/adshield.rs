@@ -16,7 +16,7 @@ const LISTS: [(&str, &str); 2] = [
   ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
 ];
 const LIST_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const MAX_LIST_BYTES: usize = 12 * 1024 * 1024;
+const MAX_LIST_BYTES: usize = 24 * 1024 * 1024;
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ZMCore/3.5";
 
 // Used until the lists are downloaded, and when there is no internet.
@@ -210,13 +210,22 @@ pub fn start(on: bool) {
 }
 
 pub fn set_on(on: bool) {
+  set_on_and_then(on, || {});
+}
+
+// FIX #307: runs a completion hook after rules are cleared or loaded so open website tabs reload with the new rules.
+pub fn set_on_and_then<F>(on: bool, on_ready: F)
+where
+  F: FnOnce() + Send + 'static,
+{
   ON.store(on, Ordering::SeqCst);
   if !on {
     set_rules(None);
+    on_ready();
     return;
   }
   set_rules(Some(Arc::new(built_in_rules())));
-  std::thread::spawn(|| {
+  std::thread::spawn(move || {
     let mut rules = built_in_rules();
     for (name, address) in LISTS {
       if let Some(text) = list_text(name, address) {
@@ -227,6 +236,7 @@ pub fn set_on(on: bool) {
     }
     if ON.load(Ordering::SeqCst) {
       set_rules(Some(Arc::new(rules)));
+      on_ready();
     }
   });
 }

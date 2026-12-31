@@ -423,6 +423,7 @@ pub fn secure_curl_get(
     cmd.args([
       "-q",
       "-s",
+      "--compressed",
       "--proto",
       "=https",
       "--tlsv1.2",

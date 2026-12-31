@@ -74,7 +74,7 @@ const CSS = `
 .ping-warn { color:var(--warn); }
 .ping-bad { color:var(--bad); }
 .ping-muted { color:var(--ink-muted); }
-.ping-metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; background:rgba(0,0,0,0.28); border:1px solid var(--line); border-radius:7px; padding:6px 8px; text-align:center; }
+.ping-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; background:rgba(0,0,0,0.28); border:1px solid var(--line); border-radius:7px; padding:6px 8px; text-align:center; }
 .pm-lbl { font-size:10.5px; color:var(--ink-muted); }
 .pm-val { font-family:var(--font-mono); font-size:11.5px; font-weight:700; color:var(--ink); margin-top:1px; }
 .spark-bars { height:28px; display:flex; align-items:flex-end; gap:3px; padding:3px 5px; background:rgba(0,0,0,0.24); border-radius:6px; border:1px solid rgba(255,255,255,0.05); }
