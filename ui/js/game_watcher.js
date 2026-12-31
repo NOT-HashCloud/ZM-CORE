@@ -68,10 +68,17 @@ function injectCss() {
 async function syncLibrarySeedsToRust() {
   if (!window.isRustEngine()) return;
   const seeds = [];
+  const offTitles = new Set(
+    (state.offlineGames || [])
+      .map((og) => String((og && og.name) || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
   (state.games || []).forEach((g) => {
     if (g && g.id && g.name && g.path) {
-      // FIX #286: story games in My Games were sent as "online", which removed their Finished mark.
-      seeds.push({ id: String(g.id), name: String(g.name), path: String(g.path), kind: g.online === false ? "offline" : "online" });
+      // FIX #286/#303: story games (or titles also listed in Offline Games without manual online override) stay "offline" so Mark Finished stays available.
+      const inStoryLib = !g.manualOnlineOverride && offTitles.has(String(g.name).trim().toLowerCase());
+      const isOff = g.online === false || inStoryLib;
+      seeds.push({ id: String(g.id), name: String(g.name), path: String(g.path), kind: isOff ? "offline" : "online" });
     }
   });
   (state.offlineGames || []).forEach((g) => {
@@ -443,19 +450,35 @@ document.addEventListener("click", async (ev) => {
     const ent = (report.entries || []).find((x) => x.key === el.dataset.key);
     if (!ent) return;
     if (!Array.isArray(state.offlineGames)) state.offlineGames = [];
-    const newId = "og_" + Date.now();
-    state.offlineGames.push({
-      id: newId,
-      name: ent.name,
-      path: ent.exe_path,
-      status: ent.finished ? "Done" : "Playing",
-      cover: ""
-    });
+    // FIX #303: use offline.js shelf ids ("played" / "playing") instead of invalid "Done" / "Playing", and avoid duplicates.
+    const shelfStatus = ent.finished ? "played" : "playing";
+    const existing = state.offlineGames.find((g) => g && String(g.name || "").trim().toLowerCase() === String(ent.name || "").trim().toLowerCase());
+    if (existing) {
+      if (ent.exe_path && !existing.path) existing.path = ent.exe_path;
+      if (ent.finished) existing.status = "played";
+      else if (!["playing", "want_to_play", "played"].includes(existing.status)) existing.status = "playing";
+    } else {
+      state.offlineGames.unshift({
+        id: "of_" + Date.now(),
+        name: ent.name,
+        path: ent.exe_path || "",
+        status: shelfStatus,
+        rating: 0,
+        genre: "",
+        releaseDate: "",
+        notifyRelease: false,
+        notified: false,
+        bannerDismissed: false,
+        cover: "",
+        comment: ent.finish_note || ""
+      });
+    }
     saveState();
+    if (typeof window.renderOfflinePage === "function") window.renderOfflinePage();
     await syncLibrarySeedsToRust();
     await refreshWatcherReport();
     renderWatcherPanel();
-    setStatus("Added " + ent.name + " to Offline Games.");
+    setStatus("Added " + ent.name + " to Offline Games (" + (shelfStatus === "played" ? "Played" : "Playing Now") + ").");
   } else if (act === "removeEntry") {
     if (typeof window.zmConfirmClick === "function" && !window.zmConfirmClick(el, "Hide?")) return;
     const ent = (report.entries || []).find((x) => x.key === el.dataset.key);

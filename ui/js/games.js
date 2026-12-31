@@ -12,18 +12,19 @@ const OFFLINE_KW = [
   "spider-man","resident evil","alan wake","starfield","persona","metaphor","final fantasy",
   "lies of p","armored core","expedition 33","kingdom come","hogwarts","stray","celeste","undertale","stalker"
 ];
-// FIX #154: these are nearby test servers, so they are named after where they really are
+// FIX #154/#303: nearby test servers for known online games (story games default to offline unless matched or ticked)
 const PARIS = { host: "dynamodb.eu-west-3.amazonaws.com:443", region: "Paris, France (AWS)" };
 const FRANKFURT = { host: "dynamodb.eu-central-1.amazonaws.com:443", region: "Frankfurt, Germany (AWS)" };
-const NEAREST = { host: "1.1.1.1:443", region: "Nearest Cloudflare server" };
 const PING_PRESETS = [
-  { keys: ["league","lol","tft","teamfight","2xko","valorant"], at: PARIS },
-  { keys: ["fc","fifa","ea sports","apex","battlefield"], at: FRANKFURT },
-  { keys: ["cs2","counter-strike","dota","deadlock"], at: FRANKFURT },
-  { keys: ["fortnite","rocket league"], at: FRANKFURT },
-  { keys: ["overwatch","warzone","call of duty","diablo"], at: PARIS },
-  { keys: ["marvel rivals","naraka"], at: FRANKFURT },
-  { keys: ["rainbow six","siege","xdefiant"], at: FRANKFURT }
+  { keys: ["league","lol","tft","teamfight","2xko","valorant","runeterra","lor","bacon"], at: PARIS },
+  { keys: ["fc","fc 24","fc 25","fc 26","fc24","fc25","fc26","fifa","ea sports","apex","battlefield"], at: FRANKFURT },
+  { keys: ["cs2","counter-strike","counter strike","dota","deadlock"], at: FRANKFURT },
+  { keys: ["fortnite","rocket league","fall guys"], at: FRANKFURT },
+  { keys: ["overwatch","warzone","call of duty","diablo","world of warcraft","hearthstone"], at: PARIS },
+  { keys: ["marvel rivals","naraka","pubg","tarkov","rust","path of exile"], at: FRANKFURT },
+  { keys: ["rainbow six","siege","xdefiant","the finals","delta force","fragpunk"], at: FRANKFURT },
+  { keys: ["genshin","honkai","star rail","wuthering","wuwa","zenless","zzz"], at: FRANKFURT },
+  { keys: ["destiny 2","warframe","helldivers","street fighter 6","tekken 8","brawlhalla","smite","paladins","ffxiv","guild wars","roblox"], at: FRANKFURT }
 ];
 const CSS = `
 .launchers-strip { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
@@ -146,12 +147,19 @@ function resizeDataUrl(dataUrl, maxDim, mime, quality) {
     img.src = dataUrl;
   });
 }
+function hasTitlePhrase(normTitle, phrase) {
+  const words = " " + String(normTitle || "").replace(/[^a-z0-9]+/g, " ").trim() + " ";
+  const target = " " + String(phrase || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
+  return target.trim() !== "" && words.includes(target);
+}
+// FIX #303: only known online/multiplayer titles default to online=true; unknown story games stay offline
+// unless Steam metadata or the user marks them as online.
 function inferOnlineAndPing(gameName) {
   const n = low(gameName);
-  if (n && OFFLINE_KW.some((k) => n.includes(k))) return { isOnline: false, host: "", region: "" };
-  const hit = n ? PING_PRESETS.find((p) => p.keys.some((k) => n.includes(k))) : null;
-  const at = hit ? hit.at : NEAREST;
-  return { isOnline: true, host: at.host, region: at.region };
+  if (!n || OFFLINE_KW.some((k) => hasTitlePhrase(n, k))) return { isOnline: false, host: "", region: "" };
+  const hit = PING_PRESETS.find((p) => p.keys.some((k) => hasTitlePhrase(n, k)));
+  if (!hit) return { isOnline: false, host: "", region: "" };
+  return { isOnline: true, host: hit.at.host, region: hit.at.region };
 }
 window.inferOnlineAndPing = inferOnlineAndPing;
 
@@ -719,7 +727,7 @@ window.openGameModal = (editId) => {
   $("gm-color").value = safeColor(g && g.color);
   $("gm-path").value = g ? (g.path || "") : "";
   fillPowerSelect(g ? g.power : "keep");
-  $("gm-online").checked = g ? (g.online !== false) : true;
+  $("gm-online").checked = g ? (g.online !== false) : false;
   $("gm-notes").value = g ? (g.notes || "") : "";
   $("gm-inline-site-name").value = "";
   $("gm-inline-site-url").value = "";
@@ -824,8 +832,9 @@ window.saveGameProfile = async () => {
   const online = $("gm-online").checked, meta = inferOnlineAndPing(name);
   const obj = {
     ...prev, id, name, color: safeColor($("gm-color").value), cover: tempCover, icon: tempIcon, path: pathVal, online,
-    pingHost: online ? (prev.pingHost || meta.host || NEAREST.host) : "",
-    pingRegion: online ? (prev.pingRegion || meta.region || NEAREST.region) : "",
+    manualOnlineOverride: userToggledOnline ? true : Boolean(prev.manualOnlineOverride),
+    pingHost: online ? (prev.pingHost || meta.host || FRANKFURT.host) : "",
+    pingRegion: online ? (prev.pingRegion || meta.region || FRANKFURT.region) : "",
     companionApps: tempComps, power: $("gm-power").value || "keep", siteIds: Array.from(tempSites), notes: $("gm-notes").value
   };
   const newSites = pendingSites.filter((s) => tempSites.has(s.id));
@@ -933,7 +942,22 @@ ZM.on("cmdItems", () => [
   { title: "Add New Game", tag: "Games", run: () => window.openGameModal() },
   { title: "Scan PC for Installed Games", tag: "Games", run: () => window.openScanGamesModal() }
 ]);
+function healUnverifiedStoryGames() {
+  if (!Array.isArray(state.games) || window.__ZM_RESTORING_BACKUP__) return;
+  let healed = false;
+  state.games.forEach((g) => {
+    if (!g || g.online === false || g.manualOnlineOverride || g.onlineVerified) return;
+    if (!inferOnlineAndPing(g.name).isOnline) {
+      g.online = false;
+      g.pingHost = "";
+      g.pingRegion = "";
+      healed = true;
+    }
+  });
+  if (healed) saveState();
+}
 function bootGames() {
+  healUnverifiedStoryGames();
   injectDom(); renderGamesViews();
   setTimeout(() => { syncDetectedFromPc().catch((e) => console.warn("[ZM Scan]", e)); }, 220);
 }

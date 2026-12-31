@@ -82,7 +82,14 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
+  // FIX #305: stop the hardware bridge task and any sensor PowerShell worker holding LibreHardwareMonitorLib.dll
+  // without killing games that were launched from ZM Core.
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN "{#MyBridgeTaskName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ZM-Core.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if FileExists(ExpandConstant('{app}\sensors\LibreHardwareMonitorLib.dll')) then
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /FI "MODULES eq LibreHardwareMonitorLib.dll" /IM powershell.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
   Sleep(1500);
   Result := '';
 end;
@@ -145,6 +152,13 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN "{#MyBridgeTaskName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ZM-Core.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if FileExists(ExpandConstant('{app}\sensors\LibreHardwareMonitorLib.dll')) then
+    begin
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /FI "MODULES eq LibreHardwareMonitorLib.dll" /IM powershell.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
+    Sleep(600);
     Exec(ExpandConstant('{sys}\netsh.exe'), 'advfirewall firewall delete rule name="{#MyFwRuleName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\schtasks.exe'), '/Delete /F /TN "{#MyBridgeTaskName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;

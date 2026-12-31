@@ -629,6 +629,7 @@ impl LenovoWarmWorker {
       .stderr(Stdio::null())
       .spawn()
       .ok()?;
+    crate::security::assign_child_to_worker_job(&child);
     let stdin = child.stdin.take()?;
     let stdout = BufReader::new(child.stdout.take()?);
     Some(Self { child, stdin, stdout })
@@ -791,17 +792,23 @@ fn parse_cpu_reading(line: &str) -> Option<CpuReading> {
   })
 }
 
-fn start_cpu_sensor_thread(interest_file: PathBuf) {
-  let Some(dll) = std::env::current_exe()
+fn start_cpu_sensor_thread(
+  interest_file: PathBuf,
+  stop_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Option<std::thread::JoinHandle<()>> {
+  let dll = std::env::current_exe()
     .ok()
     .and_then(|exe| exe.parent().map(|dir| dir.join("sensors").join("LibreHardwareMonitorLib.dll")))
-    .filter(|dll| dll.is_file())
-  else {
-    return;
-  };
-  std::thread::spawn(move || {
+    .filter(|dll| dll.is_file())?;
+  Some(std::thread::spawn(move || {
     while !is_interest_fresh(&interest_file) {
-      std::thread::sleep(Duration::from_secs(1));
+      if stop_flag.load(Ordering::Relaxed) {
+        return;
+      }
+      std::thread::sleep(Duration::from_millis(500));
+    }
+    if stop_flag.load(Ordering::Relaxed) {
+      return;
     }
     let Ok(mut child) = clean_command(POWERSHELL_EXE)
       .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", CPU_SENSOR_PS])
@@ -814,20 +821,30 @@ fn start_cpu_sensor_thread(interest_file: PathBuf) {
     else {
       return;
     };
-    let (Some(mut ask), Some(out)) = (child.stdin.take(), child.stdout.take()) else { return; };
+    // FIX #305: bind cpu_sensor.ps1 to the kill-on-close worker Job Object so an abrupt bridge kill
+    // immediately releases LibreHardwareMonitorLib.dll, and send QUIT on normal daemon shutdown.
+    crate::security::assign_child_to_worker_job(&child);
+    let (Some(mut ask), Some(out)) = (child.stdin.take(), child.stdout.take()) else {
+      let _ = child.kill();
+      let _ = child.wait();
+      return;
+    };
     let mut answers = BufReader::new(out);
     let mut logged = false;
-    loop {
+    while !stop_flag.load(Ordering::Relaxed) {
       if is_interest_fresh(&interest_file) {
-        let _ = ask.write_all(b"S\n");
+        if ask.write_all(b"S\n").is_err() || ask.flush().is_err() {
+          power_log("CPU sensors stopped answering");
+          break;
+        }
         let mut line = String::new();
         if answers.read_line(&mut line).unwrap_or(0) == 0 {
           power_log("CPU sensors stopped answering");
-          return;
+          break;
         }
         let Some(reading) = parse_cpu_reading(&line) else {
           power_log(&format!("CPU sensors failed: {}", line.trim()));
-          return;
+          break;
         };
         if !logged {
           logged = true;
@@ -837,9 +854,25 @@ fn start_cpu_sensor_thread(interest_file: PathBuf) {
           *saved = Some((Instant::now(), reading));
         }
       }
-      std::thread::sleep(Duration::from_secs(1));
+      for _ in 0..4 {
+        if stop_flag.load(Ordering::Relaxed) {
+          break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+      }
     }
-  });
+    let _ = ask.write_all(b"QUIT\n");
+    let _ = ask.flush();
+    drop(ask);
+    for _ in 0..10 {
+      if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+      }
+      std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+  }))
 }
 
 // ======================= HEADLESS ZERO-NETWORK HARDWARE BRIDGE (#231 / #232 / #261 / #262) =======================
@@ -947,7 +980,8 @@ fn run_hw_bridge_daemon_loop() {
   let is_lenovo = all_bios.contains("lenovo");
   let vivo = is_asus_vivo_proart_model(&all_bios);
   let mut lenovo_worker: Option<LenovoWarmWorker> = None;
-  start_cpu_sensor_thread(int_path.clone());
+  let cpu_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let cpu_thread = start_cpu_sensor_thread(int_path.clone(), cpu_stop.clone());
 
   let mut last_seq: u64 = std::fs::read_to_string(&rep_path)
     .ok()
@@ -1045,6 +1079,10 @@ fn run_hw_bridge_daemon_loop() {
     }
   }
 
+  cpu_stop.store(true, Ordering::SeqCst);
+  if let Some(h) = cpu_thread {
+    let _ = h.join();
+  }
   if let Some(mut w) = lenovo_worker {
     w.shutdown();
   }

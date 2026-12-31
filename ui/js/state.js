@@ -174,6 +174,32 @@ function zmMigrateState(st) {
 
   if (!window.VALID_CLIP_BACKENDS.includes(st.clipsConfig.backend)) st.clipsConfig.backend = "nvidia";
 
+  // FIX #303: repair invalid Offline Games shelf names ("Done" / "Playing") from older + Story Lib clicks,
+  // and clear accidental online=true on My Games entries that match Offline Games or used the retired 1.1.1.1 fallback.
+  const offNameSet = new Set();
+  if (Array.isArray(st.offlineGames)) {
+    st.offlineGames.forEach((og) => {
+      if (!og || typeof og !== "object") return;
+      const rawSt = String(og.status || "").trim().toLowerCase();
+      if (rawSt === "done" || rawSt === "finished" || rawSt === "completed" || rawSt === "played") og.status = "played";
+      else if (rawSt === "want" || rawSt === "want_to_play" || rawSt === "want to play") og.status = "want_to_play";
+      else og.status = "playing";
+      const nm = String(og.name || "").trim().toLowerCase();
+      if (nm) offNameSet.add(nm);
+    });
+  }
+  if (Array.isArray(st.games)) {
+    st.games.forEach((gm) => {
+      if (!gm || typeof gm !== "object" || gm.online === false || gm.manualOnlineOverride || gm.onlineVerified) return;
+      const nm = String(gm.name || "").trim().toLowerCase();
+      if (gm.pingHost === "1.1.1.1:443" || (nm && offNameSet.has(nm))) {
+        gm.online = false;
+        gm.pingHost = "";
+        gm.pingRegion = "";
+      }
+    });
+  }
+
   // FIX #224/#225: normalize 7 layouts, Custom Icon Studio settings, and Live Wallpaper pause rule
   if (!window.VALID_LAYOUT_MODES.includes(st.ui.layoutMode)) st.ui.layoutMode = "classic";
   if (typeof st.ui.groupDrawerPinned !== "boolean") st.ui.groupDrawerPinned = false;

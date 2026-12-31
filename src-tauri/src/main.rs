@@ -773,4 +773,18 @@ mod tests {
       );
     }
   }
+
+  #[test]
+  fn story_shelves_and_sensor_cleanup_stay_valid() {
+    let gw_js = include_str!("../../ui/js/game_watcher.js");
+    assert!(!gw_js.contains("\"Done\" : \"Playing\""));
+    assert!(gw_js.contains("ent.finished ? \"played\" : \"playing\""));
+    let games_js = include_str!("../../ui/js/games.js");
+    assert!(!games_js.contains("1.1.1.1:443"));
+    assert!(games_js.contains("if (!hit) return { isOnline: false"));
+    let sensor_ps = include_str!("cpu_sensor.ps1");
+    assert!(sensor_ps.contains("finally") && sensor_ps.contains("$pc.Close()"));
+    let iss = include_str!("../../setup_zm_core_update.iss");
+    assert!(iss.contains("MODULES eq LibreHardwareMonitorLib.dll"));
+  }
 }
