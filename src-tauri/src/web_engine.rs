@@ -5,7 +5,8 @@
 
 use crate::adshield;
 use crate::win_utils::wide_null;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
   ICoreWebView2Controller, ICoreWebView2_3, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
@@ -19,21 +20,47 @@ use windows::Win32::System::WinRT::EventRegistrationToken;
 
 const SLEEP_AFTER: Duration = Duration::from_secs(60);
 
-// Every hide and every show gets a new number, so an old timer notices that it is out of date.
-static TICKET: AtomicU64 = AtomicU64::new(0);
-static MAY_BE_ASLEEP: AtomicBool = AtomicBool::new(false);
+// FIX #302: track hide/wake tickets per website window label instead of one shared global flag.
+static TICKETS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+fn next_ticket(label: &str) -> u64 {
+  let mut map = match TICKETS.lock() {
+    Ok(g) => g,
+    Err(p) => p.into_inner(),
+  };
+  let entry = map.entry(label.to_string()).or_insert(0);
+  *entry = entry.wrapping_add(1);
+  *entry
+}
+
+fn ticket_matches(label: &str, expected: u64) -> bool {
+  let map = match TICKETS.lock() {
+    Ok(g) => g,
+    Err(p) => p.into_inner(),
+  };
+  map.get(label).copied() == Some(expected)
+}
+
+pub fn clear_ticket(label: &str) {
+  if let Ok(mut map) = TICKETS.lock() {
+    map.remove(label);
+  }
+}
 
 // Tries once a minute while the website stays hidden. The engine refuses while sound is playing.
 pub fn sleep_when_hidden(window: &tauri::Window) {
-  let ticket = TICKET.fetch_add(1, Ordering::SeqCst) + 1;
+  let label = window.label().to_string();
+  let ticket = next_ticket(&label);
   let window = window.clone();
   std::thread::spawn(move || loop {
     std::thread::sleep(SLEEP_AFTER);
-    if TICKET.load(Ordering::SeqCst) != ticket || window.is_visible().unwrap_or(true) {
+    if !ticket_matches(&label, ticket) || window.is_visible().unwrap_or(true) {
       return;
     }
+    let check_label = label.clone();
+    let check_win = window.clone();
     let asked = window.with_webview(move |view| {
-      if TICKET.load(Ordering::SeqCst) == ticket {
+      if ticket_matches(&check_label, ticket) && !check_win.is_visible().unwrap_or(true) {
         let _ = suspend(&view.controller());
       }
     });
@@ -52,20 +79,28 @@ fn suspend(controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
       return Ok(());
     }
     // The engine only sleeps when it knows that nobody can see the page.
-    MAY_BE_ASLEEP.store(true, Ordering::SeqCst);
     controller.SetIsVisible(false)?;
     core.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))))
   }
 }
 
-// Making the page visible again also wakes it.
-pub fn wake(window: &tauri::Window) {
-  TICKET.fetch_add(1, Ordering::SeqCst);
-  if MAY_BE_ASLEEP.swap(false, Ordering::SeqCst) {
-    let _ = window.with_webview(|view| {
-      let _ = unsafe { view.controller().SetIsVisible(true) };
-    });
+fn resume_controller(controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
+  unsafe {
+    if let Ok(core) = controller.CoreWebView2() {
+      if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+        let _ = core3.Resume();
+      }
+    }
+    controller.SetIsVisible(true)
   }
+}
+
+// FIX #302: cancels any pending sleep timer, calls ICoreWebView2_3::Resume(), and restores controller visibility.
+pub fn wake(window: &tauri::Window) {
+  next_ticket(window.label());
+  let _ = window.with_webview(|view| {
+    let _ = resume_controller(&view.controller());
+  });
 }
 
 // FIX #301: locks WebView2 host messaging and host objects before opening the first external address,
@@ -125,5 +160,25 @@ fn watch_requests(
       })),
       &mut token,
     )
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn each_website_window_has_its_own_sleep_ticket() {
+    let t1 = next_ticket("wv_site_test_1");
+    let t2 = next_ticket("wv_site_test_2");
+    assert!(ticket_matches("wv_site_test_1", t1));
+    assert!(ticket_matches("wv_site_test_2", t2));
+    let t1_wake = next_ticket("wv_site_test_1");
+    assert!(!ticket_matches("wv_site_test_1", t1));
+    assert!(ticket_matches("wv_site_test_1", t1_wake));
+    assert!(ticket_matches("wv_site_test_2", t2));
+    clear_ticket("wv_site_test_1");
+    clear_ticket("wv_site_test_2");
+    assert!(!ticket_matches("wv_site_test_1", t1_wake));
   }
 }

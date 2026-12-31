@@ -2374,17 +2374,56 @@ fn is_paused(label: &str) -> bool {
     .unwrap_or(false)
 }
 
+// FIX #294/#296/#304: pause non-fallback models for 10 minutes on timeouts, overload, 429 rate/quota limits,
+// or 404/unavailable errors (never on invalid API keys).
 fn model_failed(label: &str, error: &str) -> String {
-  let slow = error.contains("(28)") || error.contains("timed out");
-  let busy = error.contains("high demand") || error.contains("overloaded");
-  if !slow && !busy {
+  let low = error.to_ascii_lowercase();
+  let auth_err = low.contains("invalid key")
+    || low.contains("api key not valid")
+    || low.contains("invalid api key")
+    || low.contains("incorrect api key")
+    || low.contains("unauthorized");
+  if auth_err {
     return format!("{}: {}", label, error);
   }
+  let slow = error.contains("(28)") || low.contains("timed out") || low.contains("timeout");
+  let busy = low.contains("high demand")
+    || low.contains("overloaded")
+    || low.contains("temporarily unavailable")
+    || low.contains("service unavailable")
+    || low.contains("http 503");
+  let quota = low.contains("rate limit")
+    || low.contains("too many requests")
+    || low.contains("resource has been exhausted")
+    || low.contains("exceeded your current quota")
+    || low.contains("quota exceeded")
+    || low.contains("http 429")
+    || low.contains("status 429");
+  let missing = low.contains("is not found")
+    || low.contains("not found for api version")
+    || low.contains("does not exist")
+    || low.contains("no endpoints found")
+    || low.contains("no longer available")
+    || low.contains("decommissioned")
+    || low.contains("deprecated")
+    || low.contains("not supported for generatecontent")
+    || low.contains("http 404");
+  let reason = if slow {
+    "too slow"
+  } else if busy {
+    "too busy"
+  } else if quota {
+    "at its free limit"
+  } else if missing {
+    "unavailable"
+  } else {
+    return format!("{}: {}", label, error);
+  };
   if let Ok(mut list) = PAUSED_MODELS.lock() {
     list.retain(|m| m.0 != label);
     list.push((label.to_string(), std::time::Instant::now()));
   }
-  format!("{}, which was too {}", label, if slow { "slow" } else { "busy" })
+  format!("{}, which was {}", label, reason)
 }
 
 // Tries the free models one after another and returns (model, answer). Pictures only go to models that can see them.
@@ -2509,6 +2548,9 @@ pub async fn save_guide_ai_keys(
     }
 
     write_vault_unlocked(&vault)?;
+    if let Ok(mut list) = PAUSED_MODELS.lock() {
+      list.clear();
+    }
     Ok(status_from_vault(&vault))
   })
   .await
@@ -3251,5 +3293,15 @@ mod tests {
     assert_eq!(msgs[1].text, "a1");
     trim_guide_thread_messages(&mut msgs, false);
     assert!(msgs.is_empty());
+  }
+
+  #[test]
+  fn rate_limited_and_missing_models_are_paused_for_10m() {
+    let q = model_failed("Gemini 3.6 Flash", "You exceeded your current quota, please check your plan.");
+    assert!(q.contains("free limit") && is_paused("Gemini 3.6 Flash"));
+    let m = model_failed("Groq GPT-OSS 120B", "models/gpt-oss-120b is not found for API version v1");
+    assert!(m.contains("unavailable") && is_paused("Groq GPT-OSS 120B"));
+    let auth = model_failed("OpenRouter Auto Free AuthTest", "API key not valid. Please pass a valid API key.");
+    assert!(auth.contains("API key not valid") && !is_paused("OpenRouter Auto Free AuthTest"));
   }
 }

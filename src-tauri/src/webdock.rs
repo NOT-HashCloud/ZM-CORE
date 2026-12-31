@@ -325,8 +325,9 @@ fn is_zm_or_dock_foreground(main_w: &tauri::Window, wv: &tauri::Window) -> bool 
   fg == main_h || fg == wv_h
 }
 
-// FIX #124/#125/#209: position & show docked website via SW_SHOWNOACTIVATE without stealing focus
-pub fn reposition_active(app: &AppHandle) {
+// FIX #124/#125/#209/#302: position & show docked website via SW_SHOWNOACTIVATE without stealing focus,
+// and force-wake/show on explicit tray restore, main focus, or Websites tab re-entry.
+fn reposition_docked(app: &AppHandle, force_show: bool) {
   let dock = with_dock(app, |d| d.clone());
   if !dock.visible || dock.label.is_empty() { return; }
   let (Some(main_w), Some(wv)) = (app.get_window("main"), app.get_window(&dock.label)) else { return; };
@@ -347,15 +348,23 @@ pub fn reposition_active(app: &AppHandle) {
     unsafe {
       SetWindowPos(hwnd.0 as *mut c_void, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    if !wv.is_visible().unwrap_or(false) && (dock.pinned_top || is_zm_or_dock_foreground(&main_w, &wv)) {
+    let can_show = force_show || dock.pinned_top || is_zm_or_dock_foreground(&main_w, &wv);
+    let win_hidden = !wv.is_visible().unwrap_or(false);
+    if can_show && (win_hidden || force_show) {
       web_engine::wake(&wv);
-      unsafe { ShowWindow(hwnd.0 as *mut c_void, SW_SHOWNOACTIVATE); }
+      if win_hidden {
+        unsafe { ShowWindow(hwnd.0 as *mut c_void, SW_SHOWNOACTIVATE); }
+      }
     }
   }
 }
 
+pub fn reposition_active(app: &AppHandle) {
+  reposition_docked(app, false);
+}
+
 pub fn on_main_focused(app: &AppHandle) {
-  reposition_active(app);
+  reposition_docked(app, true);
 }
 
 pub fn hide_docked_temporarily(app: &AppHandle) {
@@ -412,6 +421,7 @@ pub fn set_pinned(app: &AppHandle, pinned: bool) {
 // FIX #122: the interface is told which floating window was closed
 fn on_destroyed(app: &AppHandle, label: &str) {
   adshield::page_closed(label);
+  web_engine::clear_ticket(label);
   let was_floating = with_dock(app, |d| {
     let before = d.floating.len();
     d.floating.retain(|f| f.label != label);
@@ -542,7 +552,7 @@ pub async fn open_or_sync_web(
     go_to(&wv, &target_text, false);
   }
 
-  reposition_active(&app);
+  reposition_docked(&app, true);
   Ok(())
 }
 
