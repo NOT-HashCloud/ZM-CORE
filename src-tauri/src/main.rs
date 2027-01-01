@@ -710,6 +710,7 @@ fn main() {
       webdock::hide_web,
       webdock::sleep_web,
       webdock::web_nav,
+      webdock::redock_web,
       webdock::trim_webview_memory,
       webdock::get_web_prefs,
       webdock::set_web_prefs,
@@ -998,5 +999,7 @@ mod tests {
     assert!(shell_js.contains("window.ZMHotkeys") && shell_js.contains("data-zmhk=\"record\""));
     let cv_js = include_str!("../../ui/js/customize_vault.js");
     assert!(cv_js.contains("renderCardHtml") && cv_js.contains("rebind_side_panel_hotkey"));
+    let web_js = include_str!("../../ui/js/websites.js");
+    assert!(web_js.contains("redock_web"));
   }
 }

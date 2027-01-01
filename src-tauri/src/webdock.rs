@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager, Window, WindowBuilder, WindowEvent, WindowUrl};
 const GWLP_HWNDPARENT: i32 = -8;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 
@@ -638,6 +639,118 @@ fn undock_current(app: &AppHandle, start_on_top: bool) -> Result<String, String>
   Ok(label)
 }
 
+impl WebDock {
+  // FIX #313: promote a live floating window back into the docked slot without destroying it.
+  fn promote_floating_to_docked(
+    &mut self,
+    target_label: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    vp_w: f64,
+    vp_h: f64,
+  ) -> Option<(FloatingSiteInfo, Option<String>, bool)> {
+    let idx = self.floating.iter().position(|f| f.label == target_label)?;
+    let info = self.floating.remove(idx);
+    let displaced = if !self.label.is_empty() && self.label != target_label {
+      Some(std::mem::take(&mut self.label))
+    } else {
+      None
+    };
+    self.label = info.label.clone();
+    self.url = info.url.clone();
+    if w >= 20.0 && h >= 20.0 {
+      self.x = x;
+      self.y = y;
+      self.w = w;
+      self.h = h;
+      self.vp_w = vp_w;
+      self.vp_h = vp_h;
+    }
+    self.visible = true;
+    Some((info, displaced, self.pinned_top))
+  }
+}
+
+// FIX #313: re-attach a floating website HWND into ZM Core without closing or reloading its page.
+#[tauri::command]
+pub async fn redock_web(
+  window: Window,
+  app: AppHandle,
+  label: String,
+  x: f64,
+  y: f64,
+  w: f64,
+  h: f64,
+  vp_w: Option<f64>,
+  vp_h: Option<f64>,
+) -> Result<String, String> {
+  assert_trusted_window(&window)?;
+  let target_label = if label.trim().is_empty() {
+    with_dock(&app, |d| d.floating.last().map(|f| f.label.clone()).unwrap_or_default())
+  } else {
+    label.trim().to_string()
+  };
+  if target_label.is_empty() {
+    return Err("No floating website window is open.".into());
+  }
+  let Some(wv) = app.get_window(&target_label) else {
+    with_dock(&app, |d| d.floating.retain(|f| f.label != target_label));
+    return Err("That floating window is no longer open.".into());
+  };
+  let Some((info, displaced_label, pinned_top)) = with_dock(&app, |d| {
+    d.promote_floating_to_docked(&target_label, x, y, w, h, vp_w.unwrap_or(0.0), vp_h.unwrap_or(0.0))
+  }) else {
+    return Err("That window is no longer floating.".into());
+  };
+  if let Some(old_lbl) = displaced_label {
+    if let Some(old_w) = app.get_window(&old_lbl) {
+      let _ = old_w.close();
+    }
+  }
+
+  let _ = wv.unminimize();
+  let _ = wv.unmaximize();
+  if let Ok(hwnd) = wv.hwnd() {
+    unsafe { ShowWindow(hwnd.0 as *mut c_void, SW_HIDE); }
+  }
+  let _ = wv.set_decorations(false);
+  let _ = wv.set_resizable(false);
+  let _ = wv.set_skip_taskbar(true);
+  let _ = wv.set_title("ZM Core Website");
+  let _ = wv.set_always_on_top(pinned_top);
+  bind_owner(&app, &wv, true);
+
+  if let (Some(main_w), Ok(hwnd)) = (app.get_window("main"), wv.hwnd()) {
+    let dock = with_dock(&app, |d| d.clone());
+    if let (Ok(pos), Ok(inner_sz), Ok(scale)) = (main_w.inner_position(), main_w.inner_size(), main_w.scale_factor()) {
+      let sx = if dock.vp_w > 40.0 && inner_sz.width > 40 { (inner_sz.width as f64) / dock.vp_w } else { scale };
+      let sy = if dock.vp_h > 40.0 && inner_sz.height > 40 { (inner_sz.height as f64) / dock.vp_h } else { scale };
+      let px = pos.x + (dock.x * sx).round() as i32;
+      let py = pos.y + (dock.y * sy).round() as i32;
+      let pw = ((dock.w * sx).round() as i32).max(40);
+      let ph = ((dock.h * sy).round() as i32).max(40);
+      unsafe {
+        SetWindowPos(
+          hwnd.0 as *mut c_void,
+          std::ptr::null_mut(),
+          px,
+          py,
+          pw,
+          ph,
+          SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+      }
+    }
+    web_engine::wake(&wv);
+    if !main_w.is_minimized().unwrap_or(false) && main_w.is_visible().unwrap_or(true) {
+      unsafe { ShowWindow(hwnd.0 as *mut c_void, SW_SHOWNOACTIVATE); }
+    }
+  }
+  Ok(info.url)
+}
+
 fn apply_float_top_state(app: &AppHandle, label: &str, force: Option<bool>) -> Result<String, String> {
   let target_label = if label.trim().is_empty() {
     with_dock(app, |d| d.floating.last().map(|f| f.label.clone()).unwrap_or_default())
@@ -759,5 +872,36 @@ mod tests {
   fn old_website_settings_get_the_new_sleep_switch() {
     let old: WebPrefs = serde_json::from_str(r#"{"ad_block":true}"#).unwrap();
     assert!(old.ad_block && old.sleep && !old.lite);
+  }
+
+  #[test]
+  fn redocking_a_floating_window_keeps_its_label_and_url() {
+    let mut dock = WebDock {
+      label: "wv_site_2".into(),
+      url: "https://old.example/".into(),
+      visible: true,
+      pinned_top: true,
+      floating: vec![FloatingSiteInfo {
+        label: "wv_site_1".into(),
+        title: "u.gg".into(),
+        url: "https://u.gg/lol/tier-list".into(),
+        always_on_top: false,
+        ..Default::default()
+      }],
+      ..Default::default()
+    };
+    assert!(dock.promote_floating_to_docked("wv_site_missing", 0.0, 0.0, 500.0, 400.0, 1080.0, 700.0).is_none());
+    let (info, displaced, pinned) = dock
+      .promote_floating_to_docked("wv_site_1", 10.0, 80.0, 900.0, 600.0, 1080.0, 700.0)
+      .expect("floating window should promote cleanly");
+    assert_eq!(info.label, "wv_site_1");
+    assert_eq!(info.url, "https://u.gg/lol/tier-list");
+    assert_eq!(displaced.as_deref(), Some("wv_site_2"));
+    assert!(pinned);
+    assert!(dock.floating.is_empty());
+    assert_eq!(dock.label, "wv_site_1");
+    assert_eq!(dock.url, "https://u.gg/lol/tier-list");
+    assert!(dock.visible);
+    assert_eq!(dock.w, 900.0);
   }
 }

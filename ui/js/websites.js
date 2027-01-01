@@ -351,23 +351,41 @@ async function dockFloatingWindow(label) {
   const lbl = String(label || floatLabel || "");
   if (!lbl) return;
   const fInfo = floatingWindows.find((f) => f.label === lbl);
-  const r = await tryRust("web_nav", { navAction: "close_float", targetUrl: lbl });
-  const targetUrl = webAddress((fInfo && fInfo.url) || r.value || current.url);
-  if (lbl === floatLabel) { floating = false; floatLabel = ""; }
-  await refreshFloatsBar();
-  if (targetUrl) {
-    const matchSite = state.sites.find((s) => webAddress(s.url) === targetUrl);
-    if (matchSite) {
-      state.activeSiteId = matchSite.id;
-      saveState();
-      show(matchSite.id, targetUrl, matchSite.name);
-    } else {
-      state.activeSiteId = "";
-      show("typed", targetUrl, (fInfo && fInfo.title) || hostName(targetUrl));
-    }
-  } else {
-    showCurrentOrFirst();
+  const stage = $("web-stage");
+  const rect = stage ? stage.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+  const vpW = document.documentElement.clientWidth || window.innerWidth || 0;
+  const vpH = document.documentElement.clientHeight || window.innerHeight || 0;
+  const r = await tryRust("redock_web", { label: lbl, x: rect.left, y: rect.top, w: rect.width, h: rect.height, vpW: vpW, vpH: vpH });
+  if (!r.ok) {
+    await refreshFloatsBar();
+    if (lbl === floatLabel) { floating = false; floatLabel = ""; }
+    paintStage();
+    setStatus("Could not bring that window back: " + r.error);
+    return;
   }
+  const exactUrl = String(r.value || (fInfo && fInfo.url) || current.url || "");
+  const normUrl = webAddress(exactUrl) || exactUrl;
+  const matchSite = state.sites.find((s) => webAddress(s.url) === normUrl);
+  if (matchSite) {
+    state.activeSiteId = matchSite.id;
+    current = { siteId: matchSite.id, url: exactUrl, name: matchSite.name };
+    saveState();
+  } else {
+    state.activeSiteId = "";
+    current = { siteId: "typed", url: exactUrl, name: (fInfo && fInfo.title) || hostName(exactUrl) };
+  }
+  floating = false;
+  floatLabel = "";
+  opened = true;
+  const bar = $("web-url-bar");
+  if (bar && exactUrl) bar.value = exactUrl;
+  await refreshFloatsBar();
+  renderWebHeaders();
+  paintStage();
+  refreshShield(false);
+  requestAnimationFrame(() => syncWindow());
+  setTimeout(syncWindow, 90);
+  setStatus((current.name || "Website") + " moved back inside ZM Core without reloading.");
 }
 
 // FIX #229: called by Rust hide_to_tray ONLY when Close When Leaving is ON

@@ -719,9 +719,10 @@ function renderWorkspaceLayouts() {
     esheet.classList.toggle("open", ui.layoutMode === "edgesheet" && edgeSheetOpen);
     if (ui.layoutMode === "edgesheet" && edgeSheetOpen) {
       const pages = activeNavPages();
+      const qjKey = escH((window.ZMHotkeys && window.ZMHotkeys.get().quickJump) || "Ctrl+K");
       esheet.innerHTML =
         `<div class="grp-drw-head"><span class="grp-drw-title">Navigation</span>` +
-        `<button type="button" class="btn btn-sm" style="height:21px;padding:0 6px;font-size:10px;" data-cz="quickJump">Ctrl+K</button></div>` +
+        `<button type="button" class="btn btn-sm" style="height:21px;padding:0 6px;font-size:10px;" data-cz="quickJump">${qjKey}</button></div>` +
         pages.map((pid) =>
           `<button type="button" class="grp-drw-item ${active === pid ? "active" : ""}" data-cz="edgeGo" data-val="${pid}">` +
           `<span class="grp-drw-item-lbl">${escH(PAGE_TITLES[pid] || pid)}</span></button>`
@@ -742,7 +743,7 @@ function renderWorkspaceLayouts() {
         `<button type="button" class="btn btn-accent btn-sm" style="height:25px;" data-cz="goTab" data-val="home">&larr; Hub</button>` +
         `<span style="font-weight:700;font-size:13px;">${escH(PAGE_TITLES[active] || active)}</span></div>` +
         `<div class="s5-r" style="gap:5px;">` +
-        `<button type="button" class="btn btn-sm" style="height:24px;font-size:11px;" data-cz="quickJump">Jump (Ctrl+K)</button>` +
+        `<button type="button" class="btn btn-sm" style="height:24px;font-size:11px;" data-cz="quickJump">Jump (${escH((window.ZMHotkeys && window.ZMHotkeys.get().quickJump) || "Ctrl+K")})</button>` +
         `<button type="button" class="btn btn-sm" style="height:24px;font-size:11px;" data-cz="goTab" data-val="customize">Customize</button></div>`;
     } else {
       crumb.innerHTML = "";
