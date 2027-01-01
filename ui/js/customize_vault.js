@@ -1894,6 +1894,7 @@ window.importFullProfileJson = async function () {
   await send("set_compact_window", { mini: Boolean(ui.miniMode) }, "window size");
   if (!(await send("set_autostart", { enable: Boolean(ui.autostart) }, "open with Windows"))) ui.autostart = false;
   if (hk.main) await send("rebind_main_hotkey", { newShortcut: hk.main }, "window shortcut");
+  if (hk.sidePanel) await send("rebind_side_panel_hotkey", { newShortcut: hk.sidePanel }, "side panel shortcut");
   await send("rebind_perf_hotkeys", { overlayShortcut: hk.overlay || "", clipShortcut: hk.clip || "" }, "HUD and clip shortcuts");
   if (ui.appIconId === "custom" && isDataImage(ui.customIconPreview)) {
     await applyImageDataUrlAsAppIcon(ui.customIconPreview, true);
@@ -2155,8 +2156,24 @@ function websitePrefsHtml() {
     line("lite", "Lite Mode", "Uses fewer browser processes and pauses video when a website is hidden.") + `</div>`;
 }
 
+window.__zmOpenCustomizeHotkeys = function () {
+  czSubTab = "icon";
+  if (typeof window.goPage === "function") window.goPage("customize");
+  renderPage();
+  setTimeout(() => {
+    const el = $("zm-hotkeys-card");
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, 40);
+};
+if (window.ZM && typeof ZM.on === "function") {
+  ZM.on("hotkeysChanged", () => {
+    if (state.activePage === "customize" && czSubTab === "icon") renderPage();
+    if (window.ZMHotkeys) window.ZMHotkeys.syncLabelsDom();
+  });
+}
 function renderIconAndWindowsSection(ui, seg, row) {
-  return websitePrefsHtml() + renderIconAndWindowsBody(ui, seg, row);
+  const hkHtml = (window.ZMHotkeys && typeof window.ZMHotkeys.renderCardHtml === "function") ? window.ZMHotkeys.renderCardHtml() : "";
+  return websitePrefsHtml() + hkHtml + renderIconAndWindowsBody(ui, seg, row);
 }
 function renderIconAndWindowsBody(ui, seg, row) {
   const sys = (key, title, desc, on, off) =>

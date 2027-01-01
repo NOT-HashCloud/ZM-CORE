@@ -61,7 +61,10 @@ pub struct AppConfigState {
   pub close_to_tray: Mutex<bool>,
   pub web_auto_hibernate: Mutex<bool>,
   pub pinned_top: Mutex<bool>,
+  pub mini_mode: Mutex<bool>,
   pub main_hotkey: Mutex<String>,
+  pub side_panel_hotkey: Mutex<String>,
+  pub recording_hotkeys: AtomicBool,
 }
 
 fn read_close_to_tray(app: &AppHandle) -> bool {
@@ -232,6 +235,136 @@ fn rebind_main_hotkey(
   Ok(trimmed)
 }
 
+fn toggle_main_from_hotkey(app: &AppHandle) {
+  if let Some(w) = app.get_window("main") {
+    if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
+      hide_to_tray(app);
+    } else {
+      restore_main(app);
+    }
+  }
+}
+
+// FIX #318: OS-wide Side Panel toggle works even when focus is inside a docked/floated Website or a game.
+fn toggle_side_panel_from_hotkey(app: &AppHandle) {
+  let st = app.state::<AppConfigState>();
+  let was_hidden_or_min = app
+    .get_window("main")
+    .map(|w| !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false))
+    .unwrap_or(false);
+  let cur_mini = st.mini_mode.lock().map(|g| *g).unwrap_or(false);
+  let next_mini = if was_hidden_or_min { true } else { !cur_mini };
+  if let Ok(mut g) = st.mini_mode.lock() {
+    *g = next_mini;
+  }
+  if let Some(w) = app.get_window("main") {
+    if was_hidden_or_min {
+      let _ = w.unminimize();
+      let _ = w.show();
+      let _ = w.set_focus();
+      let _ = w.eval("if(window.__zmOnNativeFocus)window.__zmOnNativeFocus(true);");
+    }
+    let _ = w.unmaximize();
+    let (width, height) = if next_mini { (440.0, 660.0) } else { (1080.0, 700.0) };
+    let _ = w.set_size(Size::Logical(LogicalSize { width, height }));
+    let _ = w.eval(&format!(
+      "if(window.__zmSyncMiniFromRust)window.__zmSyncMiniFromRust({});",
+      next_mini
+    ));
+  }
+  if was_hidden_or_min {
+    webdock::on_main_focused(app);
+  } else {
+    webdock::reposition_active(app);
+  }
+}
+
+fn pause_all_global_hotkeys(app: &AppHandle) {
+  let st = app.state::<AppConfigState>();
+  let main_hk = st.main_hotkey.lock().map(|g| g.clone()).unwrap_or_default();
+  let side_hk = st.side_panel_hotkey.lock().map(|g| g.clone()).unwrap_or_default();
+  let mut gsm = app.global_shortcut_manager();
+  if !main_hk.trim().is_empty() {
+    let _ = gsm.unregister(&main_hk);
+  }
+  if !side_hk.trim().is_empty() {
+    let _ = gsm.unregister(&side_hk);
+  }
+  drop(gsm);
+  perf_clips::pause_perf_hotkeys(app);
+}
+
+fn resume_all_global_hotkeys(app: &AppHandle) {
+  let st = app.state::<AppConfigState>();
+  st.recording_hotkeys.store(false, Ordering::SeqCst);
+  let main_hk = st.main_hotkey.lock().map(|g| g.clone()).unwrap_or_default();
+  let side_hk = st.side_panel_hotkey.lock().map(|g| g.clone()).unwrap_or_default();
+  let mut gsm = app.global_shortcut_manager();
+  if !main_hk.trim().is_empty() && !gsm.is_registered(&main_hk).unwrap_or(false) {
+    let h = app.clone();
+    let _ = gsm.register(&main_hk, move || toggle_main_from_hotkey(&h));
+  }
+  if !side_hk.trim().is_empty() && !gsm.is_registered(&side_hk).unwrap_or(false) {
+    let h = app.clone();
+    let _ = gsm.register(&side_hk, move || toggle_side_panel_from_hotkey(&h));
+  }
+  drop(gsm);
+  perf_clips::resume_perf_hotkeys(app);
+}
+
+#[tauri::command]
+fn rebind_side_panel_hotkey(
+  window: Window,
+  app: AppHandle,
+  cfg: State<'_, AppConfigState>,
+  new_shortcut: String,
+) -> Result<String, String> {
+  security::assert_trusted_window(&window)?;
+  let trimmed = new_shortcut.trim().to_string();
+  if trimmed.is_empty() {
+    return Err("Shortcut cannot be empty.".into());
+  }
+  let old = {
+    let g = cfg.side_panel_hotkey.lock().map_err(|e| e.to_string())?;
+    g.clone()
+  };
+  let mut gsm = app.global_shortcut_manager();
+  if norm_hotkey_key(&trimmed) == norm_hotkey_key(&old) {
+    if gsm.is_registered(&old).unwrap_or(false) {
+      return Ok(old);
+    }
+  }
+  let handle = app.clone();
+  gsm
+    .register(&trimmed, move || toggle_side_panel_from_hotkey(&handle))
+    .map_err(|e| format!("Could not register Side Panel shortcut \"{}\": {}", trimmed, e))?;
+  if norm_hotkey_key(&trimmed) != norm_hotkey_key(&old) && !old.trim().is_empty() {
+    let _ = gsm.unregister(&old);
+  }
+  if let Ok(mut g) = cfg.side_panel_hotkey.lock() {
+    *g = trimmed.clone();
+  }
+  Ok(trimmed)
+}
+
+#[tauri::command]
+fn set_hotkey_recording(
+  window: Window,
+  app: AppHandle,
+  cfg: State<'_, AppConfigState>,
+  active: bool,
+) -> Result<(), String> {
+  security::assert_main_window(&window)?;
+  if active {
+    if !cfg.recording_hotkeys.swap(true, Ordering::SeqCst) {
+      pause_all_global_hotkeys(&app);
+    }
+  } else {
+    resume_all_global_hotkeys(&app);
+  }
+  Ok(())
+}
+
 #[tauri::command]
 fn win_control(
   window: Window,
@@ -273,8 +406,16 @@ fn win_control(
 }
 
 #[tauri::command]
-fn set_compact_window(window: Window, app: AppHandle, mini: bool) -> Result<(), String> {
+fn set_compact_window(
+  window: Window,
+  app: AppHandle,
+  cfg: State<'_, AppConfigState>,
+  mini: bool,
+) -> Result<(), String> {
   security::assert_trusted_window(&window)?;
+  if let Ok(mut g) = cfg.mini_mode.lock() {
+    *g = mini;
+  }
   if let Some(w) = app.get_window("main") {
     let _ = w.unmaximize();
     let (width, height) = if mini { (440.0, 660.0) } else { (1080.0, 700.0) };
@@ -511,7 +652,10 @@ fn main() {
       close_to_tray: Mutex::new(true),
       web_auto_hibernate: Mutex::new(true),
       pinned_top: Mutex::new(false),
+      mini_mode: Mutex::new(false),
       main_hotkey: Mutex::new("Alt+Shift+Z".to_string()),
+      side_panel_hotkey: Mutex::new("Alt+Shift+P".to_string()),
+      recording_hotkeys: AtomicBool::new(false),
     })
     .manage(webdock::WebState::default())
     .manage(perf_clips::PerfClipsState::default())
@@ -543,6 +687,8 @@ fn main() {
       set_close_to_tray,
       set_web_auto_hibernate,
       rebind_main_hotkey,
+      rebind_side_panel_hotkey,
+      set_hotkey_recording,
       win_control,
       set_compact_window,
       set_pin_top,
@@ -627,15 +773,15 @@ fn main() {
       });
       let h1 = app.handle();
       if let Err(e) = app.global_shortcut_manager().register("Alt+Shift+Z", move || {
-        if let Some(w) = h1.get_window("main") {
-          if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
-            hide_to_tray(&h1);
-          } else {
-            restore_main(&h1);
-          }
-        }
+        toggle_main_from_hotkey(&h1);
       }) {
         eprintln!("[ZM Hotkey] Alt+Shift+Z unavailable at boot: {}", e);
+      }
+      let hp = app.handle();
+      if let Err(e) = app.global_shortcut_manager().register("Alt+Shift+P", move || {
+        toggle_side_panel_from_hotkey(&hp);
+      }) {
+        eprintln!("[ZM Hotkey] Alt+Shift+P unavailable at boot: {}", e);
       }
       let h2 = app.handle();
       if let Err(e) = app.global_shortcut_manager().register("Alt+Shift+O", move || {
@@ -680,6 +826,10 @@ fn main() {
           let _ = event.window().eval("if(window.__zmOnNativeFocus)window.__zmOnNativeFocus(true);");
         }
         WindowEvent::Focused(false) => {
+          if app.state::<AppConfigState>().recording_hotkeys.load(Ordering::SeqCst) {
+            resume_all_global_hotkeys(&app);
+            let _ = event.window().eval("if(window.ZMHotkeys)window.ZMHotkeys.cancelRecording();");
+          }
           let _ = event.window().eval("if(window.__zmOnNativeFocus)window.__zmOnNativeFocus(false);");
         }
         _ => {}
@@ -835,5 +985,18 @@ mod tests {
     assert!(shell_js.contains("Alt+Shift+P") && shell_js.contains("toggleMiniWindow()"));
     let test_ps1 = include_str!("../../tools/test_zm_core.ps1");
     assert!(!test_ps1.contains("nav-happypizza"));
+  }
+
+  #[test]
+  fn global_side_panel_hotkey_and_recorder_are_wired() {
+    let main_rs = include_str!("main.rs");
+    assert!(main_rs.contains("rebind_side_panel_hotkey") && main_rs.contains("set_hotkey_recording"));
+    assert!(main_rs.contains("toggle_side_panel_from_hotkey"));
+    let we_rs = include_str!("web_engine.rs");
+    assert!(we_rs.contains("add_NewWindowRequested") && we_rs.contains("should_block_new_window_uri"));
+    let shell_js = include_str!("../../ui/js/shell.js");
+    assert!(shell_js.contains("window.ZMHotkeys") && shell_js.contains("data-zmhk=\"record\""));
+    let cv_js = include_str!("../../ui/js/customize_vault.js");
+    assert!(cv_js.contains("renderCardHtml") && cv_js.contains("rebind_side_panel_hotkey"));
   }
 }

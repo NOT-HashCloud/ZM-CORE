@@ -281,11 +281,9 @@ row("Extras", '<div class="fx-r" style="gap:5px;">' +
 '<button type="button" class="chip" id="ov-tog-toast" data-onclick="toggleHudBool(\'clipToast\')">Clip Message</button>' +
 '<button type="button" class="chip" id="ov-tog-safe" data-onclick="toggleHudBool(\'safeTopOffset\')" title="Moves a top HUD below in-game scorebars">Safe Top +42px</button></div>') +
 row("Update Speed", segHtml("ov-poll-grp","pollMs",[["600","0.6s"],["1200","1.2s"],["2500","2.5s"]])) +
-row("Hotkeys", '<div class="fx-r" style="gap:5px;">' +
-'<input type="text" class="inp hk-inp" id="hk-main-inp" value="' + escH(hk.main || "Alt+Shift+Z") + '" title="Show or hide ZM Core" />' +
-'<input type="text" class="inp hk-inp" id="hk-ov-inp" value="' + escH(hk.overlay || "Alt+Shift+O") + '" title="Show or hide the HUD" />' +
-'<input type="text" class="inp hk-inp" id="hk-clip-inp" value="' + escH(hk.clip || "Alt+Shift+C") + '" title="Save a clip" />' +
-'<button type="button" class="btn btn-sm" data-onclick="applyCustomHotkeys()">Save</button></div>') +
+row("Hotkeys", '<div id="hud-hk-mount" class="fx-r" style="gap:5px;flex-wrap:wrap;">' +
+((window.ZMHotkeys && window.ZMHotkeys.renderHudStudioRowHtml) ? window.ZMHotkeys.renderHudStudioRowHtml() : '') +
+'</div>') +
 '</div>';
 syncControls();
 }
@@ -503,6 +501,11 @@ syncVis: () => { mountCard(); syncTopButtons(); renderPreview(false); },
 isSettling: () => pendingPushes > 0 || Date.now() - lastPushAt < 1500
 };
 if (window.ZM && typeof ZM.on === "function") {
+ZM.on("hotkeysChanged", () => {
+const m = $("hud-hk-mount");
+if (m && window.ZMHotkeys) m.innerHTML = window.ZMHotkeys.renderHudStudioRowHtml();
+syncTopButtons();
+});
 ZM.on("applyUi", () => {
 if (!$("hud-studio-card")) return;
 mountCard(); syncControls();

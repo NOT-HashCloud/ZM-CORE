@@ -44,6 +44,14 @@ window.SUGGESTED_SITES_CATALOG = [
 
 window.VALID_CLIP_BACKENDS = ["nvidia", "gamebar", "obs", "medal"];
 
+window.DEFAULT_HOTKEYS = {
+  main: "Alt+Shift+Z",
+  sidePanel: "Alt+Shift+P",
+  overlay: "Alt+Shift+O",
+  clip: "Alt+Shift+C",
+  quickJump: "Ctrl+K"
+};
+
 window.DEFAULT_STATE = {
   activePage: "home",
   powerMode: "balanced",
@@ -82,6 +90,13 @@ window.DEFAULT_STATE = {
     visible: false,
     corner: "top-right",
     opacity: 86
+  },
+  hotkeys: {
+    main: "Alt+Shift+Z",
+    sidePanel: "Alt+Shift+P",
+    overlay: "Alt+Shift+O",
+    clip: "Alt+Shift+C",
+    quickJump: "Ctrl+K"
   },
   gacha: [
     { name: "Limited Banner", pulls: 0, cap: 80, guaranteed: false }
@@ -146,6 +161,12 @@ window.DEFAULT_STATE = {
 function zmMigrateState(st) {
   if (!st.ui || typeof st.ui !== "object") st.ui = JSON.parse(JSON.stringify(window.DEFAULT_STATE.ui));
   if (!st.clipsConfig || typeof st.clipsConfig !== "object") st.clipsConfig = { ...window.DEFAULT_STATE.clipsConfig };
+  const dhk = window.DEFAULT_HOTKEYS || { main: "Alt+Shift+Z", sidePanel: "Alt+Shift+P", overlay: "Alt+Shift+O", clip: "Alt+Shift+C", quickJump: "Ctrl+K" };
+  if (!st.hotkeys || typeof st.hotkeys !== "object") st.hotkeys = { ...dhk };
+  Object.keys(dhk).forEach((k) => {
+    if (typeof st.hotkeys[k] !== "string" || !st.hotkeys[k].trim()) st.hotkeys[k] = dhk[k];
+    else st.hotkeys[k] = st.hotkeys[k].trim();
+  });
 
   delete st.vault;
   delete st.vaultUnlocked;
@@ -270,7 +291,7 @@ function stateObjectHasUserData(p) {
     if (u.autostart === true || u.pinnedTop === true || u.miniMode === true) return true;
   }
   if (p.hotkeys && typeof p.hotkeys === "object") {
-    if ((p.hotkeys.main && p.hotkeys.main !== "Alt+Shift+Z") || (p.hotkeys.overlay && p.hotkeys.overlay !== "Alt+Shift+O") || (p.hotkeys.clip && p.hotkeys.clip !== "Alt+Shift+C")) return true;
+    if ((p.hotkeys.main && p.hotkeys.main !== "Alt+Shift+Z") || (p.hotkeys.sidePanel && p.hotkeys.sidePanel !== "Alt+Shift+P") || (p.hotkeys.overlay && p.hotkeys.overlay !== "Alt+Shift+O") || (p.hotkeys.clip && p.hotkeys.clip !== "Alt+Shift+C") || (p.hotkeys.quickJump && p.hotkeys.quickJump !== "Ctrl+K")) return true;
   }
   if (p.clipsConfig && typeof p.clipsConfig === "object") {
     if ((p.clipsConfig.customFolder && String(p.clipsConfig.customFolder).trim()) || (p.clipsConfig.backend && p.clipsConfig.backend !== "nvidia") || (p.clipsConfig.durationSec != null && Number(p.clipsConfig.durationSec) !== 30) || Number(p.clipsConfig.maxStorageGb) > 0) return true;

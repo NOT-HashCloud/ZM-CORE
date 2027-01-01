@@ -2099,7 +2099,7 @@ fn norm_hk_cmp(s: &str) -> String {
     .to_ascii_lowercase()
 }
 
-// FIX #76: register the new shortcut FIRST, and only unregister the old shortcut after registration succeeds
+// FIX #76/#319: register the new shortcut FIRST, only unregister when changed, and support recorder pause/resume
 #[tauri::command]
 pub fn rebind_perf_hotkeys(
   window: tauri::Window,
@@ -2116,12 +2116,13 @@ pub fn rebind_perf_hotkeys(
   let mut gsm = app.global_shortcut_manager();
 
   let next_ov = overlay_shortcut.trim().to_string();
-  if !next_ov.is_empty() && norm_hk_cmp(&next_ov) != norm_hk_cmp(&old_ov) {
+  let ov_changed = norm_hk_cmp(&next_ov) != norm_hk_cmp(&old_ov);
+  if !next_ov.is_empty() && (ov_changed || !gsm.is_registered(&old_ov).unwrap_or(false)) {
     let h = app.clone();
     gsm
       .register(&next_ov, move || toggle_overlay_from_hotkey(&h))
       .map_err(|e| format!("Could not register HUD shortcut \"{}\": {}", next_ov, e))?;
-    if !old_ov.trim().is_empty() {
+    if ov_changed && !old_ov.trim().is_empty() {
       let _ = gsm.unregister(&old_ov);
     }
     if let Ok(mut g) = state.0.lock() {
@@ -2130,7 +2131,8 @@ pub fn rebind_perf_hotkeys(
   }
 
   let next_cl = clip_shortcut.trim().to_string();
-  if !next_cl.is_empty() && norm_hk_cmp(&next_cl) != norm_hk_cmp(&old_cl) {
+  let cl_changed = norm_hk_cmp(&next_cl) != norm_hk_cmp(&old_cl);
+  if !next_cl.is_empty() && (cl_changed || !gsm.is_registered(&old_cl).unwrap_or(false)) {
     let h = app.clone();
     gsm
       .register(&next_cl, move || {
@@ -2140,7 +2142,7 @@ pub fn rebind_perf_hotkeys(
         });
       })
       .map_err(|e| format!("Could not register Clip shortcut \"{}\": {}", next_cl, e))?;
-    if !old_cl.trim().is_empty() {
+    if cl_changed && !old_cl.trim().is_empty() {
       let _ = gsm.unregister(&old_cl);
     }
     if let Ok(mut g) = state.0.lock() {
@@ -2148,6 +2150,35 @@ pub fn rebind_perf_hotkeys(
     }
   }
   Ok(())
+}
+
+pub fn pause_perf_hotkeys(app: &AppHandle) {
+  let Some((ov, cl)) = with_perf(app, |g| (g.overlay_hotkey.clone(), g.clip_hotkey.clone())) else { return; };
+  let mut gsm = app.global_shortcut_manager();
+  if !ov.trim().is_empty() {
+    let _ = gsm.unregister(&ov);
+  }
+  if !cl.trim().is_empty() {
+    let _ = gsm.unregister(&cl);
+  }
+}
+
+pub fn resume_perf_hotkeys(app: &AppHandle) {
+  let Some((ov, cl)) = with_perf(app, |g| (g.overlay_hotkey.clone(), g.clip_hotkey.clone())) else { return; };
+  let mut gsm = app.global_shortcut_manager();
+  if !ov.trim().is_empty() && !gsm.is_registered(&ov).unwrap_or(false) {
+    let h = app.clone();
+    let _ = gsm.register(&ov, move || toggle_overlay_from_hotkey(&h));
+  }
+  if !cl.trim().is_empty() && !gsm.is_registered(&cl).unwrap_or(false) {
+    let h = app.clone();
+    let _ = gsm.register(&cl, move || {
+      let hc = h.clone();
+      std::thread::spawn(move || {
+        autoclip::record_and_fire_highlight(&hc, "Hotkey Clip", "manual", "Instant Hotkey Save", 0);
+      });
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------

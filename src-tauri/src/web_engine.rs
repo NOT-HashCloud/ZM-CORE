@@ -12,7 +12,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
   ICoreWebView2Controller, ICoreWebView2_3, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
   COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
 };
-use webview2_com::{take_pwstr, TrySuspendCompletedHandler, WebResourceRequestedEventHandler};
+use webview2_com::{
+  take_pwstr, NewWindowRequestedEventHandler, TrySuspendCompletedHandler,
+  WebResourceRequestedEventHandler,
+};
 use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::Com::IStream;
@@ -119,6 +122,26 @@ pub fn attach_shield_and_open(window: &tauri::Window, initial_url: String) {
   });
 }
 
+// FIX #318: block internal Edge/Chromium pages (chrome-search://local-ntp/local-ntp.html, edge://,
+// chrome://, about:, javascript:, file:) and non-user-initiated popups while allowing user-clicked https:// OAuth popups.
+pub fn should_block_new_window_uri(raw_uri: &str, user_initiated: bool) -> bool {
+  if !user_initiated {
+    return true;
+  }
+  let trimmed = raw_uri.trim();
+  if trimmed.is_empty() {
+    return true;
+  }
+  match url::Url::parse(trimmed) {
+    Ok(parsed) => {
+      let scheme_ok = matches!(parsed.scheme(), "http" | "https");
+      let host_ok = parsed.host_str().map(|h| !h.is_empty()).unwrap_or(false);
+      !(scheme_ok && host_ok)
+    }
+    Err(_) => true,
+  }
+}
+
 // Only scripts, pictures and videos are watched. Page data such as logins and forms is never touched.
 fn watch_requests(
   controller: &ICoreWebView2Controller,
@@ -130,6 +153,23 @@ fn watch_requests(
       let _ = settings.SetIsWebMessageEnabled(false);
       let _ = settings.SetAreHostObjectsAllowed(false);
     }
+    let mut nw_token = EventRegistrationToken::default();
+    let _ = core.add_NewWindowRequested(
+      &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        if let Some(args) = args {
+          let mut uri_pw = PWSTR::null();
+          args.Uri(&mut uri_pw)?;
+          let uri = take_pwstr(uri_pw);
+          let mut user_init = BOOL::default();
+          let _ = args.IsUserInitiated(&mut user_init);
+          if should_block_new_window_uri(&uri, user_init.as_bool()) {
+            args.SetHandled(true)?;
+          }
+        }
+        Ok(())
+      })),
+      &mut nw_token,
+    );
     let engine = core.cast::<ICoreWebView2_3>()?.Environment()?;
     let every_address = wide_null("*");
     for kind in [
@@ -180,5 +220,17 @@ mod tests {
     clear_ticket("wv_site_test_1");
     clear_ticket("wv_site_test_2");
     assert!(!ticket_matches("wv_site_test_1", t1_wake));
+  }
+
+  #[test]
+  fn browser_ntp_and_unprompted_popups_are_blocked() {
+    assert!(should_block_new_window_uri("chrome-search://local-ntp/local-ntp.html", true));
+    assert!(should_block_new_window_uri("edge://newtab", true));
+    assert!(should_block_new_window_uri("chrome://settings", true));
+    assert!(should_block_new_window_uri("about:blank", true));
+    assert!(should_block_new_window_uri("javascript:alert(1)", true));
+    assert!(should_block_new_window_uri("", true));
+    assert!(should_block_new_window_uri("https://ads.example.com/popup", false));
+    assert!(!should_block_new_window_uri("https://accounts.google.com/o/oauth2/v2/auth", true));
   }
 }

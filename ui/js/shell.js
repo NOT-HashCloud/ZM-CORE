@@ -178,14 +178,409 @@ window.toggleIconRail = function () {
   state.ui.navMode = state.ui.navMode === "mini" ? "left" : "mini";
   saveState(); applyUi();
 };
-window.toggleMiniWindow = async function () {
-  const next = !state.ui.miniMode;
-  const r = window.isRustEngine() ? await rustTry("set_compact_window", { mini: next }) : { ok: true };
-  if (!r.ok) { setStatus("The window size could not be changed: " + r.error); return; }
+window.__zmSyncMiniFromRust = function (mini) {
+  const next = Boolean(mini);
   state.ui.miniMode = next;
   state.ui.navMode = next ? "mini" : "left";
   saveState(); applyUi();
 };
+window.toggleMiniWindow = async function () {
+  const next = !state.ui.miniMode;
+  const r = window.isRustEngine() ? await rustTry("set_compact_window", { mini: next }) : { ok: true };
+  if (!r.ok) { setStatus("The window size could not be changed: " + r.error); return; }
+  window.__zmSyncMiniFromRust(next);
+};
+
+// ================= KEYBOARD SHORTCUTS CHANGER (FIX #318 & #319) =================
+(function () {
+  const DEFS = [
+    { key: "main", label: "Show / Hide ZM Core", shortLabel: "Window", desc: "Brings ZM Core to the front or hides it to the system tray from anywhere.", scope: "Global", def: "Alt+Shift+Z" },
+    { key: "sidePanel", label: "Side Panel Mode", shortLabel: "Side Panel", desc: "Switches between the narrow 440px side panel and full window from anywhere.", scope: "Global", def: "Alt+Shift+P" },
+    { key: "overlay", label: "Show / Hide Performance HUD", shortLabel: "HUD", desc: "Shows or hides the in-game FPS, temperature and ping overlay.", scope: "Global", def: "Alt+Shift+O" },
+    { key: "clip", label: "Save Instant Clip", shortLabel: "Clip", desc: "Saves a highlight clip immediately while playing.", scope: "Global", def: "Alt+Shift+C" },
+    { key: "quickJump", label: "Quick Jump Search", shortLabel: "Jump", desc: "Opens the search box for tabs, games, websites and actions inside ZM Core.", scope: "In App", def: "Ctrl+K" }
+  ];
+  const CODE_MAP = {
+    Space: "Space", Tab: "Tab", Backspace: "Backspace", Insert: "Insert", Delete: "Delete",
+    Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown",
+    ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+    Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\",
+    Semicolon: ";", Quote: "\x27", Backquote: "\x60", Comma: ",", Period: ".", Slash: "/"
+  };
+  const BLOCKED_CHORDS = new Set([
+    "alt+f4", "alt+tab", "ctrl+alt+delete", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+a",
+    "ctrl+z", "ctrl+y", "ctrl+r", "ctrl+shift+r", "f5", "ctrl+t", "ctrl+n",
+    "ctrl+=", "ctrl++", "ctrl+-", "ctrl+0"
+  ]);
+  const NVIDIA_CHORDS = new Set(["alt+z", "alt+r", "alt+f10"]);
+
+  let recKey = "";
+  let busy = false;
+  let msgText = "";
+  let msgErr = false;
+  let bootSynced = false;
+
+  function ensureCss() {
+    if (document.getElementById("zm-hotkeys-css")) return;
+    const st = document.createElement("style");
+    st.id = "zm-hotkeys-css";
+    st.textContent = [
+      ".zm-hk-row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:8px 0; border-top:1px solid var(--line); }",
+      ".zm-hk-meta { flex:1 1 190px; min-width:0; }",
+      ".zm-hk-title { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12.5px; font-weight:600; color:var(--ink); }",
+      ".zm-hk-scope { font-size:10px; padding:1px 6px; border-radius:99px; border:1px solid var(--line); color:var(--ink-soft); font-family:var(--font-mono); }",
+      ".zm-hk-ctrls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; flex-shrink:0; }",
+      ".zm-hk-btn { font-family:var(--font-mono); font-weight:700; min-width:118px; justify-content:center; }",
+      ".zm-hk-btn.recording { border-color:var(--accent) !important; background:rgba(var(--accent-rgb), 0.18) !important; color:var(--ink) !important; box-shadow:0 0 0 2px rgba(var(--accent-rgb), 0.25); }",
+      ".zm-hk-msg { font-size:11.5px; padding:6px 9px; border-radius:calc(var(--radius) * 0.65); border:1px solid var(--line); background:rgba(255,255,255,0.03); }",
+      ".zm-hk-msg.err { border-color:rgba(244,63,94,0.55); color:#fda4af; background:rgba(244,63,94,0.09); }",
+      ".zm-hk-msg.ok { border-color:rgba(var(--accent-rgb),0.55); color:var(--ink); background:rgba(var(--accent-rgb),0.09); }"
+    ].join("\\n");
+    document.head.appendChild(st);
+  }
+
+  function normCmp(s) {
+    return String(s || "").toLowerCase().replace(/\\s+/g, "");
+  }
+
+  function getHotkeys() {
+    if (!state.hotkeys || typeof state.hotkeys !== "object") state.hotkeys = {};
+    const out = {};
+    DEFS.forEach((d) => {
+      const v = typeof state.hotkeys[d.key] === "string" ? state.hotkeys[d.key].trim() : "";
+      out[d.key] = v || d.def;
+      state.hotkeys[d.key] = out[d.key];
+    });
+    return out;
+  }
+
+  function isModifierOnly(e) {
+    return e.key === "Control" || e.key === "Shift" || e.key === "Alt" || e.key === "Meta";
+  }
+
+  function mainKeyFromEvent(e) {
+    if (!e || isModifierOnly(e)) return "";
+    const code = String(e.code || "");
+    let m = /^Key([A-Z])$/.exec(code);
+    if (m) return m[1];
+    m = /^Digit([0-9])$/.exec(code);
+    if (m) return m[1];
+    m = /^F([1-9]|1[0-9]|2[0-4])$/i.exec(code) || /^F([1-9]|1[0-9]|2[0-4])$/i.exec(String(e.key || ""));
+    if (m) return "F" + m[1];
+    if (CODE_MAP[code]) return CODE_MAP[code];
+    const k = String(e.key || "");
+    if (k === " ") return "Space";
+    if (k.length === 1 && /^[a-z0-9]$/i.test(k)) return k.toUpperCase();
+    return "";
+  }
+
+  function modifierPrefix(e) {
+    const parts = [];
+    if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
+    if (e.altKey) parts.push("Alt");
+    if (e.shiftKey) parts.push("Shift");
+    return parts;
+  }
+
+  function matchesEvent(e, shortcutStr) {
+    const raw = String(shortcutStr || "").trim();
+    if (!raw) return false;
+    const tokens = raw.split("+").map((t) => t.trim()).filter(Boolean);
+    if (!tokens.length) return false;
+    let wCtrl = false, wAlt = false, wShift = false, main = "";
+    tokens.forEach((t) => {
+      const low = t.toLowerCase();
+      if (low === "ctrl" || low === "control" || low === "cmd" || low === "command" || low === "super") wCtrl = true;
+      else if (low === "alt" || low === "option") wAlt = true;
+      else if (low === "shift") wShift = true;
+      else main = low;
+    });
+    if (!main) return false;
+    if (Boolean(e.ctrlKey || e.metaKey) !== wCtrl || Boolean(e.altKey) !== wAlt || Boolean(e.shiftKey) !== wShift) return false;
+    const pressed = mainKeyFromEvent(e).toLowerCase();
+    return Boolean(pressed) && pressed === main;
+  }
+
+  function setFeedback(txt, isErr) {
+    msgText = txt || "";
+    msgErr = Boolean(isErr);
+    if (msgText) setStatus(msgText);
+    document.querySelectorAll("[data-zmhk-msg]").forEach((el) => {
+      el.textContent = msgText;
+      el.style.display = msgText ? "" : "none";
+      el.className = "zm-hk-msg " + (msgErr ? "err" : "ok");
+    });
+  }
+
+  function syncRecorderButtonsDom(livePreview) {
+    const hk = getHotkeys();
+    document.querySelectorAll("[data-zmhk=\"record\"]").forEach((btn) => {
+      const k = btn.dataset.key;
+      const active = recKey === k;
+      btn.classList.toggle("recording", active);
+      btn.textContent = active ? (livePreview || "Press keys... (Esc)") : (hk[k] || "");
+    });
+  }
+
+  function syncLabelsDom() {
+    ensureCss();
+    const hk = getHotkeys();
+    const eng = document.getElementById("engine-txt");
+    if (eng) {
+      eng.textContent = (window.isRustEngine() ? "ZM Core v3.6.3 \\u00b7 " : "") +
+        "Alt+1..8 Tabs \\u00b7 " + hk.sidePanel + " Side Panel \\u00b7 " + hk.main + " Show/Hide";
+    }
+    const miniBtn = document.getElementById("btn-mini-win");
+    if (miniBtn) miniBtn.title = "Side Panel Mode (" + hk.sidePanel + ")";
+    document.querySelectorAll("[data-shell=\"quickJump\"]").forEach((pill) => {
+      pill.title = "Quick jump (" + hk.quickJump + ")";
+      Array.from(pill.querySelectorAll("kbd, span")).forEach((sp) => {
+        if (sp.children.length === 0 && !sp.classList.contains("search-label-wrap") && /^(ctrl|alt|shift|f\\d)/i.test(sp.textContent.trim())) {
+          sp.textContent = hk.quickJump;
+        }
+      });
+    });
+    document.querySelectorAll("button").forEach((b) => {
+      const t = (b.textContent || "").trim();
+      if (/^Jump\\s*\\([^)]+\\)$/.test(t)) b.textContent = "Jump (" + hk.quickJump + ")";
+    });
+    syncRecorderButtonsDom("");
+  }
+
+  function validateChord(targetKey, combo, mainToken, hasCtrlOrAlt) {
+    const isFnKey = /^F([1-9]|1[0-9]|2[0-4])$/i.test(mainToken);
+    if (!isFnKey && !hasCtrlOrAlt) {
+      return "Hold Ctrl or Alt with that key (or press F1-F12) so normal typing is not blocked.";
+    }
+    const low = normCmp(combo);
+    if (/^alt\\+[1-8]$/.test(low)) {
+      return "Alt+1 through Alt+8 are reserved for switching tabs.";
+    }
+    if (BLOCKED_CHORDS.has(low)) {
+      return combo + " is used for standard Windows or editing actions. Pick another combination.";
+    }
+    if (targetKey !== "quickJump" && NVIDIA_CHORDS.has(low)) {
+      return "Alt+Z, Alt+R and Alt+F10 are used by NVIDIA Overlay. Try adding Shift.";
+    }
+    const hk = getHotkeys();
+    for (const d of DEFS) {
+      if (d.key !== targetKey && normCmp(hk[d.key]) === low) {
+        return combo + " is already assigned to " + d.label + ".";
+      }
+    }
+    return "";
+  }
+
+  async function stopRustRecordingMode() {
+    if (window.isRustEngine()) {
+      await rustTry("set_hotkey_recording", { active: false });
+    }
+  }
+
+  async function startRecording(key) {
+    if (busy) return;
+    if (recKey === key) { cancelRecording(); return; }
+    recKey = key;
+    syncRecorderButtonsDom("");
+    if (window.isRustEngine()) {
+      await rustTry("set_hotkey_recording", { active: true });
+    }
+  }
+
+  function cancelRecording(quiet) {
+    if (!recKey) return;
+    recKey = "";
+    syncRecorderButtonsDom("");
+    stopRustRecordingMode();
+    if (!quiet) setFeedback("Shortcut change canceled.", false);
+  }
+
+  async function applySingle(key, nextCombo, customNote) {
+    const defObj = DEFS.find((d) => d.key === key);
+    if (!defObj || busy) return false;
+    busy = true;
+    recKey = "";
+    try {
+      const hk = getHotkeys();
+      if (window.isRustEngine()) {
+        let r = { ok: true };
+        if (key === "main") {
+          r = await rustTry("rebind_main_hotkey", { newShortcut: nextCombo });
+        } else if (key === "sidePanel") {
+          r = await rustTry("rebind_side_panel_hotkey", { newShortcut: nextCombo });
+        } else if (key === "overlay") {
+          r = await rustTry("rebind_perf_hotkeys", { overlayShortcut: nextCombo, clipShortcut: hk.clip });
+        } else if (key === "clip") {
+          r = await rustTry("rebind_perf_hotkeys", { overlayShortcut: hk.overlay, clipShortcut: nextCombo });
+        }
+        if (!r.ok) {
+          setFeedback("Could not bind " + nextCombo + " (another program may be using it): " + r.error, true);
+          return false;
+        }
+      }
+      state.hotkeys[key] = nextCombo;
+      saveState();
+      setFeedback(customNote || ("Saved shortcut: " + defObj.label + " is now " + nextCombo + "."), false);
+      syncLabelsDom();
+      ZM.emit("hotkeysChanged", getHotkeys());
+      return true;
+    } finally {
+      await stopRustRecordingMode();
+      busy = false;
+      syncLabelsDom();
+    }
+  }
+
+  async function resetOne(key) {
+    const d = DEFS.find((x) => x.key === key);
+    if (!d) return;
+    await applySingle(key, d.def, "Reset " + d.label + " to " + d.def + ".");
+  }
+
+  async function resetAll() {
+    if (busy) return;
+    recKey = "";
+    for (const d of DEFS) {
+      const cur = getHotkeys()[d.key];
+      if (normCmp(cur) !== normCmp(d.def)) {
+        await applySingle(d.key, d.def, "Reset all keyboard shortcuts to defaults.");
+      }
+    }
+    setFeedback("All keyboard shortcuts are set to their defaults.", false);
+    ZM.emit("hotkeysChanged", getHotkeys());
+  }
+
+  async function syncToRustAtBoot() {
+    if (bootSynced || !window.isRustEngine() || window.__ZM_RESTORING_BACKUP__) return;
+    bootSynced = true;
+    const hk = getHotkeys();
+    const errs = [];
+    if (hk.main !== "Alt+Shift+Z") {
+      const r = await rustTry("rebind_main_hotkey", { newShortcut: hk.main });
+      if (!r.ok) errs.push("Window: " + r.error);
+    }
+    if (hk.sidePanel !== "Alt+Shift+P") {
+      const r = await rustTry("rebind_side_panel_hotkey", { newShortcut: hk.sidePanel });
+      if (!r.ok) errs.push("Side Panel: " + r.error);
+    }
+    if (hk.overlay !== "Alt+Shift+O") {
+      const r = await rustTry("rebind_perf_hotkeys", { overlayShortcut: hk.overlay, clipShortcut: "" });
+      if (!r.ok) errs.push("HUD: " + r.error);
+    }
+    if (hk.clip !== "Alt+Shift+C") {
+      const r = await rustTry("rebind_perf_hotkeys", { overlayShortcut: "", clipShortcut: hk.clip });
+      if (!r.ok) errs.push("Clip: " + r.error);
+    }
+    syncLabelsDom();
+    if (errs.length) setFeedback("A saved shortcut was busy, so its default stayed active: " + errs.join(" | "), true);
+  }
+
+  function renderCardHtml() {
+    ensureCss();
+    const hk = getHotkeys();
+    const anyCustom = DEFS.some((d) => normCmp(hk[d.key]) !== normCmp(d.def));
+    const rows = DEFS.map((d) => {
+      const cur = hk[d.key];
+      const isRec = recKey === d.key;
+      const isCustom = normCmp(cur) !== normCmp(d.def);
+      return `<div class="zm-hk-row">` +
+        `<div class="zm-hk-meta"><div class="zm-hk-title"><span>${esc(d.label)}</span><span class="zm-hk-scope">${esc(d.scope)}</span></div>` +
+        `<div class="sec-sub">${esc(d.desc)}</div></div>` +
+        `<div class="zm-hk-ctrls">` +
+        `<button type="button" class="btn btn-sm zm-hk-btn ${isRec ? "recording" : ""}" data-zmhk="record" data-key="${d.key}" title="Click, then press a new key combination">${esc(isRec ? "Press keys... (Esc)" : cur)}</button>` +
+        (isCustom ? `<button type="button" class="btn btn-sm" data-zmhk="reset" data-key="${d.key}" title="Restore default (${esc(d.def)})">Reset</button>` : "") +
+        `</div></div>`;
+    }).join("");
+    return `<div class="card s5-c" id="zm-hotkeys-card">` +
+      `<div class="s5-sb"><div><div class="sec-title">Keyboard Shortcuts</div>` +
+      `<div class="sec-sub">Click any shortcut button, then press your new key combination (Esc to cancel). Tab keys Alt+1..8 stay fixed.</div></div>` +
+      (anyCustom ? `<button type="button" class="btn btn-sm" data-zmhk="resetAll">Reset All</button>` : "") +
+      `</div>` +
+      `<div data-zmhk-msg="1" class="zm-hk-msg ${msgErr ? "err" : "ok"}" style="${msgText ? "" : "display:none;"}">${esc(msgText)}</div>` +
+      rows + `</div>`;
+  }
+
+  function renderHudStudioRowHtml() {
+    ensureCss();
+    const hk = getHotkeys();
+    return ["main", "sidePanel", "overlay", "clip"].map((k) => {
+      const d = DEFS.find((x) => x.key === k);
+      const isRec = recKey === k;
+      return `<button type="button" class="btn btn-sm zm-hk-btn ${isRec ? "recording" : ""}" style="min-width:0;" data-zmhk="record" data-key="${k}" title="${esc(d.label)} (click to change)">` +
+        `${esc(d.shortLabel)}: ${esc(isRec ? "Press keys..." : hk[k])}</button>`;
+    }).join("") + `<button type="button" class="btn btn-sm" data-zmhk="openSettings" title="Open full Keyboard Shortcuts settings">All Shortcuts</button>`;
+  }
+
+  function openSettings() {
+    if (typeof window.__zmOpenCustomizeHotkeys === "function") {
+      window.__zmOpenCustomizeHotkeys();
+      return;
+    }
+    goPage("customize");
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (!recKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      cancelRecording(false);
+      return;
+    }
+    const mods = modifierPrefix(e);
+    if (isModifierOnly(e)) {
+      syncRecorderButtonsDom(mods.length ? (mods.join("+") + "+...") : "Press keys... (Esc)");
+      return;
+    }
+    const main = mainKeyFromEvent(e);
+    if (!main) {
+      setFeedback("That key is not supported as a shortcut. Try a letter, number, Space, arrow, or F1-F12.", true);
+      return;
+    }
+    const combo = mods.concat([main]).join("+");
+    const problem = validateChord(recKey, combo, main, Boolean(e.ctrlKey || e.metaKey || e.altKey));
+    if (problem) {
+      setFeedback(problem, true);
+      syncRecorderButtonsDom("");
+      return;
+    }
+    applySingle(recKey, combo);
+  }, true);
+
+  window.addEventListener("keyup", (e) => {
+    if (!recKey) return;
+    const mods = modifierPrefix(e);
+    syncRecorderButtonsDom(mods.length ? (mods.join("+") + "+...") : "Press keys... (Esc)");
+  }, true);
+
+  document.addEventListener("mousedown", (ev) => {
+    if (!recKey) return;
+    const recBtn = ev.target && ev.target.closest ? ev.target.closest("[data-zmhk=\"record\"]") : null;
+    if (!recBtn) cancelRecording(true);
+  }, true);
+
+  document.addEventListener("click", (ev) => {
+    const el = ev.target && ev.target.closest ? ev.target.closest("[data-zmhk]") : null;
+    if (!el) return;
+    const act = el.dataset.zmhk;
+    if (act === "record") startRecording(el.dataset.key);
+    else if (act === "reset") resetOne(el.dataset.key);
+    else if (act === "resetAll") resetAll();
+    else if (act === "openSettings") openSettings();
+  });
+
+  window.ZMHotkeys = {
+    DEFS: DEFS,
+    get: getHotkeys,
+    matchesEvent: matchesEvent,
+    syncLabelsDom: syncLabelsDom,
+    syncToRustAtBoot: syncToRustAtBoot,
+    renderCardHtml: renderCardHtml,
+    renderHudStudioRowHtml: renderHudStudioRowHtml,
+    cancelRecording: () => cancelRecording(true),
+    openSettings: openSettings
+  };
+})();
 window.togglePinOverlay = async function () {
   const next = !state.ui.pinnedTop;
   const r = window.isRustEngine() ? await rustTry("set_pin_top", { pinned: next }) : { ok: true };
@@ -307,8 +702,9 @@ function renderCmdList(q) {
     ...NAV_TABS_META.map((t) => ({ title: `Tab: ${t.label}`, tag: t.hotkey, run: () => goPage(t.id) })),
     ...state.games.map((g) => ({ title: `Game: ${g.name}`, tag: "Play", run: () => window.activateGameProfile ? activateGameProfile(g.id, true) : goPage("games") })),
     ...state.sites.map((s) => ({ title: `Website: ${s.name}`, tag: "Open", run: () => window.openWebsite ? openWebsite(s.id) : goPage("web") })),
-    { title: "Toggle Side Panel Mode", tag: "Alt+Shift+P", run: () => window.toggleMiniWindow() },
-    { title: "Hide ZM Core to the Tray", tag: "Window", run: () => rustWin("tray") }
+    { title: "Toggle Side Panel Mode", tag: (window.ZMHotkeys ? ZMHotkeys.get().sidePanel : "Alt+Shift+P"), run: () => window.toggleMiniWindow() },
+    { title: "Customize Keyboard Shortcuts", tag: "Hotkeys", run: () => { if (window.ZMHotkeys) ZMHotkeys.openSettings(); } },
+    { title: "Hide ZM Core to the Tray", tag: (window.ZMHotkeys ? ZMHotkeys.get().main : "Alt+Shift+Z"), run: () => rustWin("tray") }
   ];
   (ZM.hooks.cmdItems || []).forEach((fn) => { try { all = all.concat(fn() || []); } catch (e) { console.warn("[ZM Jump]", e); } });
   cmdResults = query ? all.filter((x) => x.title.toLowerCase().includes(query)) : all;
@@ -430,18 +826,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.addEventListener("keydown", (e) => {
     const k = (e.key || "").toLowerCase(), mod = e.ctrlKey || e.metaKey;
-    // FIX #185: block page reload (F5 / Ctrl+R / Ctrl+Shift+R)
-    if (e.key === "F5" || (mod && k === "r")) { e.preventDefault(); return; }
+    // FIX #185/#318: block page reload and Edge browser new-tab/new-window chords
+    if (e.key === "F5" || (mod && (k === "r" || k === "t" || k === "n"))) { e.preventDefault(); return; }
     // FIX #157: block UI zoom keys
     if (mod && (k === "=" || k === "+" || k === "-" || k === "0")) { e.preventDefault(); return; }
-    if (mod && k === "k") { e.preventDefault(); openCmdModal(); return; }
+    const hk = window.ZMHotkeys ? ZMHotkeys.get() : { quickJump: "Ctrl+K", sidePanel: "Alt+Shift+P" };
+    if (window.ZMHotkeys && ZMHotkeys.matchesEvent(e, hk.quickJump)) { e.preventDefault(); openCmdModal(); return; }
     if (e.key === "Escape") { document.querySelectorAll(".modal-bg.open").forEach((m) => closeModal(m.id)); return; }
-    if (e.altKey && e.shiftKey && k === "p") {
+    if (!window.isRustEngine() && window.ZMHotkeys && ZMHotkeys.matchesEvent(e, hk.sidePanel)) {
       e.preventDefault();
       window.toggleMiniWindow();
       return;
     }
-    if (e.altKey && /^[1-9]$/.test(e.key)) {
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
       const tab = NAV_TABS_META[Number(e.key) - 1];
       if (tab) { e.preventDefault(); goPage(tab.id); }
     }
@@ -453,13 +850,15 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshTimeGreeting(); });
   setInterval(refreshTimeGreeting, 30000);
   ZM.on("pageChange", syncWindowButtons);
+  ZM.on("applyUi", () => { if (window.ZMHotkeys) ZMHotkeys.syncLabelsDom(); });
 
+  if (window.ZMHotkeys) ZMHotkeys.syncLabelsDom();
   if (window.isRustEngine()) {
-    document.getElementById("engine-txt").textContent = "ZM Core v3.6.3 \u00b7 Alt+1..8 Tabs \u00b7 Alt+Shift+P Side Panel \u00b7 Alt+Shift+Z Show/Hide";
     rustCall("set_close_to_tray", { enable: state.ui.closeToTray !== false });
     // FIX #147: re-apply saved window settings (Rust forgets them on every restart)
     if (state.ui.pinnedTop) rustCall("set_pin_top", { pinned: true });
     if (state.ui.miniMode) rustCall("set_compact_window", { mini: true });
+    if (window.ZMHotkeys) ZMHotkeys.syncToRustAtBoot();
   }
 
   // FIX #176: skip this while state.js is reloading after restoring a backup

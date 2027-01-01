@@ -159,9 +159,7 @@ if (typeof state.clipsConfig.durationSec !== "number" || isNaN(state.clipsConfig
 if (typeof state.clipsConfig.customFolder !== "string") state.clipsConfig.customFolder = "";
 if (typeof state.clipsConfig.maxStorageGb !== "number" || isNaN(state.clipsConfig.maxStorageGb)) state.clipsConfig.maxStorageGb = 0;
 if (state.clipsConfig.storageMode !== "rotate") state.clipsConfig.storageMode = "warn";
-if (!state.hotkeys || typeof state.hotkeys !== "object") {
-state.hotkeys = { main: "Alt+Shift+Z", overlay: "Alt+Shift+O", clip: "Alt+Shift+C" };
-}
+state.hotkeys = Object.assign({ main: "Alt+Shift+Z", sidePanel: "Alt+Shift+P", overlay: "Alt+Shift+O", clip: "Alt+Shift+C", quickJump: "Ctrl+K" }, state.hotkeys || {});
 normalizeOutplayedRules();
 }
 let clipsList = [], freeBusy = false, captureBusy = false, hotkeyBusy = false;
@@ -655,6 +653,14 @@ noteStatus(errors.length
 } finally { hotkeyBusy = false; }
 };
 if (window.ZM && typeof ZM.on === "function") {
+ZM.on("hotkeysChanged", () => {
+const hk = (window.ZMHotkeys && window.ZMHotkeys.get()) || state.hotkeys || {};
+if (!captureBusy) setTxt("btn-save-clip-now", "Save Clip Now (" + (hk.clip || "Alt+Shift+C") + ")");
+const sub = document.querySelector("#page-perf .card .sec-sub");
+if (sub && sub.textContent.indexOf("on-screen HUD") >= 0) {
+sub.textContent = "Live hardware readings, an on-screen HUD (" + (hk.overlay || "Alt+Shift+O") + "), and clips trimmed to the length you choose.";
+}
+});
 ZM.on("gamesUpdated", () => syncAllGamesToOutplayed(true));
 ZM.on("renderAll", () => syncAllGamesToOutplayed(false));
 ZM.on("pageChange", (pid) => { if (pid === "perf") startPerfLoop(); else stopPerfLoop(); });
@@ -666,6 +672,7 @@ ZM.on("cmdItems", () => [
 ]);
 }
 async function applySavedHotkeysAtBoot() {
+if (window.ZMHotkeys && typeof window.ZMHotkeys.syncToRustAtBoot === "function") { await window.ZMHotkeys.syncToRustAtBoot(); return; }
 const hk = state.hotkeys, errors = [];
 if (hk.main && hk.main !== "Alt+Shift+Z") {
 const r = await tryRust("rebind_main_hotkey", { newShortcut: hk.main });
