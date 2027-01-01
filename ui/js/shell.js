@@ -307,6 +307,7 @@ function renderCmdList(q) {
     ...NAV_TABS_META.map((t) => ({ title: `Tab: ${t.label}`, tag: t.hotkey, run: () => goPage(t.id) })),
     ...state.games.map((g) => ({ title: `Game: ${g.name}`, tag: "Play", run: () => window.activateGameProfile ? activateGameProfile(g.id, true) : goPage("games") })),
     ...state.sites.map((s) => ({ title: `Website: ${s.name}`, tag: "Open", run: () => window.openWebsite ? openWebsite(s.id) : goPage("web") })),
+    { title: "Toggle Side Panel Mode", tag: "Alt+Shift+P", run: () => window.toggleMiniWindow() },
     { title: "Hide ZM Core to the Tray", tag: "Window", run: () => rustWin("tray") }
   ];
   (ZM.hooks.cmdItems || []).forEach((fn) => { try { all = all.concat(fn() || []); } catch (e) { console.warn("[ZM Jump]", e); } });
@@ -435,6 +436,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (mod && (k === "=" || k === "+" || k === "-" || k === "0")) { e.preventDefault(); return; }
     if (mod && k === "k") { e.preventDefault(); openCmdModal(); return; }
     if (e.key === "Escape") { document.querySelectorAll(".modal-bg.open").forEach((m) => closeModal(m.id)); return; }
+    if (e.altKey && e.shiftKey && k === "p") {
+      e.preventDefault();
+      window.toggleMiniWindow();
+      return;
+    }
     if (e.altKey && /^[1-9]$/.test(e.key)) {
       const tab = NAV_TABS_META[Number(e.key) - 1];
       if (tab) { e.preventDefault(); goPage(tab.id); }
@@ -449,7 +455,7 @@ document.addEventListener("DOMContentLoaded", () => {
   ZM.on("pageChange", syncWindowButtons);
 
   if (window.isRustEngine()) {
-    document.getElementById("engine-txt").textContent = "ZM Core v3.6.3 \u00b7 Alt+1..8 Tabs \u00b7 Alt+Shift+Z Show/Hide";
+    document.getElementById("engine-txt").textContent = "ZM Core v3.6.3 \u00b7 Alt+1..8 Tabs \u00b7 Alt+Shift+P Side Panel \u00b7 Alt+Shift+Z Show/Hide";
     rustCall("set_close_to_tray", { enable: state.ui.closeToTray !== false });
     // FIX #147: re-apply saved window settings (Rust forgets them on every restart)
     if (state.ui.pinnedTop) rustCall("set_pin_top", { pinned: true });

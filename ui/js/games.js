@@ -744,9 +744,9 @@ window.openGameModal = (editId) => {
   openModalEl("game-modal");
 
   // FIX #201b: auto-repair stale misnamed Riot Client entries (e.g. --launch-product=bacon saved as "Twin Peaks")
-  if (g && g.path && /--launch-product=(bacon|lion|league_of_legends|valorant)/i.test(g.path)) {
+  if (g && g.path && /--launch-product=(bacon|lion|2xko|league_of_legends|teamfighttactics|valorant)/i.test(g.path)) {
     const rm = /--launch-product=([a-z0-9_]+)/i.exec(g.path);
-    const riotMap = { bacon: "Legends of Runeterra", lion: "2XKO", league_of_legends: "League of Legends", valorant: "VALORANT" };
+    const riotMap = { bacon: "Legends of Runeterra", lion: "2XKO", "2xko": "2XKO", league_of_legends: "League of Legends", teamfighttactics: "Teamfight Tactics", valorant: "VALORANT" };
     const realNm = rm && riotMap[rm[1].toLowerCase()];
     if (realNm && /twin\s*peaks/i.test(g.name || "")) {
       g.name = realNm; $("gm-name").value = realNm; tempCover = ""; renderCoverPrev(); saveState();

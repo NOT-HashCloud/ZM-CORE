@@ -247,7 +247,7 @@ pub fn try_spawn_exe_with_desktop_token(exe: &Path, raw_args: &str, work_dir: Op
             0,
             app_w.as_ptr(),
             cmd_w.as_mut_ptr(),
-            0,
+            0x0400_0000,
             std::ptr::null_mut(),
             dir_ptr,
             &si,

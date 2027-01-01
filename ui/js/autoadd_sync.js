@@ -57,6 +57,7 @@
     lion: { title: "2XKO", color: "#a3e635" },
     "2xko": { title: "2XKO", color: "#a3e635" },
     league_of_legends: { title: "League of Legends", color: "#d4a446" },
+    teamfighttactics: { title: "Teamfight Tactics", color: "#f59e0b" },
     valorant: { title: "VALORANT", color: "#f43f5e" }
   };
   function isRiotClientPath(p) {

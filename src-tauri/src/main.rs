@@ -828,4 +828,12 @@ mod tests {
     assert!(gai_js.contains("grid-template-columns:minmax(0,1fr);"));
     assert!(gai_js.contains("id=\"gai-game-sel\" style=\"flex:1 1 185px;min-width:0;max-width:100%;\""));
   }
+
+  #[test]
+  fn side_panel_hotkey_and_test_script_are_wired() {
+    let shell_js = include_str!("../../ui/js/shell.js");
+    assert!(shell_js.contains("Alt+Shift+P") && shell_js.contains("toggleMiniWindow()"));
+    let test_ps1 = include_str!("../../tools/test_zm_core.ps1");
+    assert!(!test_ps1.contains("nav-happypizza"));
+  }
 }

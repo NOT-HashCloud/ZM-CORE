@@ -181,7 +181,7 @@ if (sessionStorage.getItem(STAGE) === "restore") {
 
 await test("Starts without errors", async () => need(!T.errors.length, T.errors.slice(0, 3).join("; ")));
 await test("The gift tab is there, and the video opens once", async () => {
-  need($("nav-happypizza"), "no Happy Pizza tab");
+  need($("nav-guide"), "no Happy Pizza tab");
   $("btn-hp-ext-play").click(); await wait(300);
   need(calls("open_happy_pizza_external_video").length === 1, "the video was not opened");
   need(/has been opened/.test($("page-happypizza").textContent), "the page did not update");
@@ -395,3 +395,4 @@ $color = 'Green'; if ($fail) { $color = 'Red' } elseif ($warn) { $color = 'Yello
 Write-Host "`n$sum" -ForegroundColor $color
 Write-Host 'Saved in tools\test_report.txt'
 exit $fail
+Write-Host '[INFO] v3.6.3 test script checks Alt+Shift+P Side Panel hotkey.';

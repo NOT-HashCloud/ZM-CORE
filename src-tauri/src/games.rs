@@ -5,6 +5,7 @@ use crate::win_utils::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -88,6 +89,8 @@ fn is_allowed_uri(s: &str) -> bool {
   crate::security::is_allowed_game_launcher_uri(s)
 }
 
+const CREATE_DEFAULT_ERROR_MODE: u32 = 0x0400_0000;
+
 fn launch_exe_target(exe_path: &Path, raw_args: &str) -> Result<(), String> {
   let parent = exe_path.parent();
   match try_spawn_exe_with_desktop_token(exe_path, raw_args, parent) {
@@ -98,15 +101,18 @@ fn launch_exe_target(exe_path: &Path, raw_args: &str) -> Result<(), String> {
           return Ok(());
         }
       }
-      let mut cmd = clean_command(exe_path);
-      if let Some(d) = parent.filter(|d| d.is_dir()) {
-        cmd.current_dir(d);
-      }
-      for a in split_args(raw_args) {
-        cmd.arg(a);
-      }
-      if cmd.spawn().is_ok() {
-        return Ok(());
+      if code != ERROR_ELEVATION_REQUIRED {
+        let mut cmd = clean_command(exe_path);
+        cmd.creation_flags(CREATE_DEFAULT_ERROR_MODE);
+        if let Some(d) = parent.filter(|d| d.is_dir()) {
+          cmd.current_dir(d);
+        }
+        for a in split_args(raw_args) {
+          cmd.arg(a);
+        }
+        if cmd.spawn().is_ok() {
+          return Ok(());
+        }
       }
       let args_opt = if raw_args.trim().is_empty() { None } else { Some(raw_args.trim()) };
       shell_execute_open(&exe_path.to_string_lossy(), args_opt, parent)
@@ -133,12 +139,39 @@ pub fn spawn_target_sync(raw: &str) -> Result<(), String> {
   if p.exists() {
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "exe" {
+      // FIX #316: Vanguard blocks direct LeagueClient.exe / Riot binary execution; launch via RiotClientServices.exe
+      if let Some((rc_exe, rc_args)) = resolve_riot_redirect_for_exe(p) {
+        return launch_exe_target(&rc_exe, &rc_args);
+      }
       return launch_exe_target(p, "");
     }
-    if !matches!(ext.as_str(), "lnk" | "url") {
-      return Err("Only .exe, .lnk and .url files can be launched.".into());
+    if ext == "lnk" {
+      let (target_opt, lnk_args) = resolve_lnk_with_com(p);
+      if let Some(target_exe) = target_opt {
+        let stem_low = target_exe.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let has_riot_arg = extract_riot_launch_product(&lnk_args).is_some();
+        if stem_low.starts_with("riotclient") || has_riot_arg {
+          if target_exe.is_file() {
+            return launch_exe_target(&target_exe, &lnk_args);
+          }
+          if has_riot_arg {
+            if let Some(live_rc) = find_live_riot_client(None) {
+              return launch_exe_target(&live_rc, &lnk_args);
+            }
+          }
+        }
+        if target_exe.is_file() {
+          if let Some((rc_exe, rc_args)) = resolve_riot_redirect_for_exe(&target_exe) {
+            return launch_exe_target(&rc_exe, &rc_args);
+          }
+        }
+      }
+      return open_via_explorer_or_shell(&p.to_string_lossy(), p.parent());
     }
-    return open_via_explorer_or_shell(&p.to_string_lossy(), p.parent());
+    if ext == "url" {
+      return open_via_explorer_or_shell(&p.to_string_lossy(), p.parent());
+    }
+    return Err("Only .exe, .lnk and .url files can be launched.".into());
   }
 
   if let Some((exe, args)) = split_exe_and_args(t) {
@@ -147,7 +180,17 @@ pub fn spawn_target_sync(raw: &str) -> Result<(), String> {
       return Err("Only .exe files can be launched with options.".into());
     }
     if ep.exists() {
+      if args.trim().is_empty() {
+        if let Some((rc_exe, rc_args)) = resolve_riot_redirect_for_exe(ep) {
+          return launch_exe_target(&rc_exe, &rc_args);
+        }
+      }
       return launch_exe_target(ep, &args);
+    }
+    if extract_riot_launch_product(&args).is_some() {
+      if let Some(live_rc) = find_live_riot_client(None) {
+        return launch_exe_target(&live_rc, &args);
+      }
     }
     return Err(format!("This file no longer exists: {}", exe));
   }
@@ -1046,19 +1089,194 @@ fn scan_steam(found: &mut Found, root: &Path) {
   }
 }
 
-// ======================= RIOT =======================
+// ======================= RIOT (FIX #316) =======================
 
-fn riot_client_path(program_data: &Path, drives: &[String]) -> Option<PathBuf> {
+pub(crate) fn norm_win_path_key(s: &str) -> String {
+  s.trim()
+    .trim_matches('"')
+    .trim_matches('\'')
+    .replace('/', "\\")
+    .trim_end_matches('\\')
+    .to_ascii_lowercase()
+}
+
+pub(crate) fn path_is_within(child_norm: &str, parent_norm: &str) -> bool {
+  !parent_norm.is_empty()
+    && (child_norm == parent_norm
+      || (child_norm.starts_with(parent_norm)
+        && child_norm.as_bytes().get(parent_norm.len()) == Some(&b'\\')))
+}
+
+pub(crate) fn parse_riot_client_installs_candidates(json_text: &str, target: Option<&Path>) -> Vec<PathBuf> {
+  let Ok(v) = serde_json::from_str::<serde_json::Value>(json_text) else {
+    return Vec::new();
+  };
+  let mut out: Vec<PathBuf> = Vec::new();
+  let mut seen: HashSet<String> = HashSet::new();
+  let mut push_rc = |raw: &str| {
+    let clean = raw.trim().trim_matches('"').replace('/', "\\");
+    let key = clean.to_ascii_lowercase();
+    if !clean.is_empty() && seen.insert(key) {
+      out.push(PathBuf::from(clean));
+    }
+  };
+
+  if let (Some(tp), Some(assoc)) = (target, v.get("associated_client").and_then(|x| x.as_object())) {
+    let tp_norm = norm_win_path_key(&tp.to_string_lossy());
+    let mut matched: Vec<(usize, String)> = assoc
+      .iter()
+      .filter_map(|(inst_dir, rc_val)| {
+        let rc_str = rc_val.as_str()?;
+        let inst_norm = norm_win_path_key(inst_dir);
+        if path_is_within(&tp_norm, &inst_norm) {
+          Some((inst_norm.len(), rc_str.to_string()))
+        } else {
+          None
+        }
+      })
+      .collect();
+    matched.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, rc_str) in matched {
+      push_rc(&rc_str);
+    }
+  }
+
+  for k in ["rc_live", "rc_default", "rc_esports"] {
+    if let Some(s) = v.get(k).and_then(|x| x.as_str()) {
+      push_rc(s);
+    }
+  }
+  if let Some(pl) = v.get("patchlines").and_then(|x| x.as_object()) {
+    for val in pl.values() {
+      if let Some(s) = val.as_str() {
+        push_rc(s);
+      }
+    }
+  }
+  if let Some(assoc) = v.get("associated_client").and_then(|x| x.as_object()) {
+    for val in assoc.values() {
+      if let Some(s) = val.as_str() {
+        push_rc(s);
+      }
+    }
+  }
+  out
+}
+
+fn riot_client_for_target(program_data: &Path, drives: &[String], target: Option<&Path>) -> Option<PathBuf> {
   let from_file = std::fs::read_to_string(program_data.join(r"Riot Games\RiotClientInstalls.json"))
     .ok()
-    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    .and_then(|v| {
-      ["rc_default", "rc_live"].iter().find_map(|k| v.get(*k).and_then(|x| x.as_str()).map(|s| PathBuf::from(s.replace('/', "\\"))))
-    });
+    .map(|t| parse_riot_client_installs_candidates(&t, target))
+    .unwrap_or_default();
   from_file
     .into_iter()
     .chain(drives.iter().map(|d| PathBuf::from(d).join(r"Riot Games\Riot Client\RiotClientServices.exe")))
+    .chain(drives.iter().map(|d| PathBuf::from(d).join(r"Games\Riot Games\Riot Client\RiotClientServices.exe")))
     .find(|p| p.is_file())
+}
+
+fn riot_client_path(program_data: &Path, drives: &[String]) -> Option<PathBuf> {
+  riot_client_for_target(program_data, drives, None)
+}
+
+fn find_live_riot_client(target: Option<&Path>) -> Option<PathBuf> {
+  let pd = env_dir("ProgramData", r"C:\ProgramData");
+  let drives = fixed_drives();
+  riot_client_for_target(&pd, &drives, target)
+}
+
+pub(crate) fn parse_riot_install_path_from_yaml(yaml_text: &str) -> Option<PathBuf> {
+  yaml_text
+    .lines()
+    .find_map(|l| l.trim().strip_prefix("product_install_full_path:"))
+    .map(|v| v.trim().trim_matches('"').trim_matches('\'').replace('/', "\\"))
+    .filter(|s| !s.is_empty())
+    .map(PathBuf::from)
+}
+
+pub(crate) fn infer_riot_product_from_exe_path(exe_path: &Path) -> Option<(String, String)> {
+  let stem = exe_path.file_stem().and_then(|s| s.to_str())?.to_ascii_lowercase();
+  let p_norm = norm_win_path_key(&exe_path.to_string_lossy());
+  let patchline = if p_norm.contains("(pbe)") || p_norm.contains("\\pbe\\") || p_norm.ends_with("\\pbe") {
+    "pbe"
+  } else {
+    "live"
+  };
+  match stem.as_str() {
+    "leagueclient" | "leagueclientux" | "league of legends" => {
+      let prod = if p_norm.contains("teamfight tactics") || p_norm.contains("teamfighttactics") {
+        "teamfighttactics"
+      } else {
+        "league_of_legends"
+      };
+      Some((prod.to_string(), patchline.to_string()))
+    }
+    "valorant" | "valorant-win64-shipping" => Some(("valorant".to_string(), patchline.to_string())),
+    "lor" => {
+      if p_norm.contains("\\lor\\") || p_norm.contains("runeterra") || p_norm.contains("riot") {
+        Some(("bacon".to_string(), patchline.to_string()))
+      } else {
+        None
+      }
+    }
+    "lion-win64-shipping" | "2xko" | "2xko-win64-shipping" => {
+      Some(("lion".to_string(), patchline.to_string()))
+    }
+    _ => None,
+  }
+}
+
+fn resolve_riot_product_for_exe_in(exe_path: &Path, program_data: &Path) -> Option<(String, String)> {
+  let exe_norm = norm_win_path_key(&exe_path.to_string_lossy());
+  let mut best: Option<(usize, String, String)> = None;
+  if let Ok(rd) = std::fs::read_dir(program_data.join(r"Riot Games\Metadata")) {
+    for ent in rd.flatten() {
+      let dir_name = ent.file_name().to_string_lossy().to_string();
+      let Some((product, patchline)) = dir_name.split_once('.') else { continue; };
+      let lower = product.to_ascii_lowercase();
+      if patchline.is_empty() || patchline.contains('.') || lower.contains("riot_client") || lower.contains("vanguard") {
+        continue;
+      }
+      let settings = ent.path().join(format!("{}.product_settings.yaml", dir_name));
+      let Ok(txt) = std::fs::read_to_string(&settings) else { continue; };
+      let Some(install) = parse_riot_install_path_from_yaml(&txt) else { continue; };
+      let inst_norm = norm_win_path_key(&install.to_string_lossy());
+      if path_is_within(&exe_norm, &inst_norm) {
+        if best.as_ref().map(|b| inst_norm.len() > b.0).unwrap_or(true) {
+          best = Some((inst_norm.len(), product.to_string(), patchline.to_string()));
+        }
+      }
+    }
+  }
+  if let Some((_, prod, patch)) = best {
+    return Some((prod, patch));
+  }
+  let (mut prod, patch) = infer_riot_product_from_exe_path(exe_path)?;
+  if prod == "lion" && !program_data.join(r"Riot Games\Metadata\lion.live").is_dir() && program_data.join(r"Riot Games\Metadata\2xko.live").is_dir() {
+    prod = "2xko".to_string();
+  }
+  Some((prod, patch))
+}
+
+fn resolve_riot_redirect_for_exe(exe_path: &Path) -> Option<(PathBuf, String)> {
+  let pd = env_dir("ProgramData", r"C:\ProgramData");
+  let (prod, patch) = resolve_riot_product_for_exe_in(exe_path, &pd)?;
+  let drives = fixed_drives();
+  let rc = riot_client_for_target(&pd, &drives, Some(exe_path))?;
+  Some((rc, format!("--launch-product={} --launch-patchline={}", prod, patch)))
+}
+
+fn upgrade_scanned_riot_exe(exe: &Path) -> Option<(String, String)> {
+  let pd = env_dir("ProgramData", r"C:\ProgramData");
+  let (prod, patch) = resolve_riot_product_for_exe_in(exe, &pd)?;
+  let title = map_known_codename(&prod).map(|(t, _)| t.to_string()).unwrap_or_default();
+  let drives = fixed_drives();
+  let cmd = if let Some(rc) = riot_client_for_target(&pd, &drives, Some(exe)) {
+    format!("\"{}\" --launch-product={} --launch-patchline={}", rc.display(), prod, patch)
+  } else {
+    exe.to_string_lossy().to_string()
+  };
+  Some((title, cmd))
 }
 
 fn scan_riot(found: &mut Found, program_data: &Path, drives: &[String], client: Option<&Path>) {
@@ -1070,11 +1288,7 @@ fn scan_riot(found: &mut Found, program_data: &Path, drives: &[String], client: 
       if patchline != "live" || lower.contains("riot_client") || lower.contains("vanguard") { continue; }
       let settings = ent.path().join(format!("{}.product_settings.yaml", dir_name));
       let Ok(txt) = std::fs::read_to_string(&settings) else { continue; };
-      let Some(install) = txt
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("product_install_full_path:"))
-        .map(|v| PathBuf::from(v.trim().trim_matches('"').replace('/', "\\")))
-      else { continue; };
+      let Some(install) = parse_riot_install_path_from_yaml(&txt) else { continue; };
       if !install.is_dir() { continue; }
 
       let known = match lower.as_str() {
@@ -1083,7 +1297,13 @@ fn scan_riot(found: &mut Found, program_data: &Path, drives: &[String], client: 
         _ => None,
       };
       if let Some((name, exes)) = known {
-        if let Some(exe) = first_existing(&exes) { found.add_game("riot", product, name, exe); }
+        if let Some(exe) = first_existing(&exes) {
+          let launch = riot_client_for_target(program_data, drives, Some(&install))
+            .or_else(|| client.map(Path::to_path_buf))
+            .map(|rc| format!("\"{}\" --launch-product={} --launch-patchline={}", rc.display(), product, patchline))
+            .unwrap_or(exe);
+          found.add_game("riot", product, name, launch);
+        }
         continue;
       }
       let mut folder = install.as_path();
@@ -1095,7 +1315,7 @@ fn scan_riot(found: &mut Found, program_data: &Path, drives: &[String], client: 
         .or_else(|| map_known_codename(raw_folder_name))
         .map(|(t, _)| t.to_string())
         .unwrap_or_else(|| clean_candidate_title(raw_folder_name));
-      if let Some(rc) = client {
+      if let Some(rc) = riot_client_for_target(program_data, drives, Some(&install)).or_else(|| client.map(Path::to_path_buf)) {
         if !resolved_name.is_empty() {
           found.add_game(
             "riot",
@@ -1110,16 +1330,28 @@ fn scan_riot(found: &mut Found, program_data: &Path, drives: &[String], client: 
   for d in drives {
     let base = PathBuf::from(d).join("Riot Games");
     if let Some(p) = first_existing(&[base.join(r"League of Legends\LeagueClient.exe")]) {
-      found.add_game("riot", "league_of_legends", "League of Legends", p);
+      let launch = riot_client_for_target(program_data, drives, Some(Path::new(&p)))
+        .or_else(|| client.map(Path::to_path_buf))
+        .map(|rc| format!("\"{}\" --launch-product=league_of_legends --launch-patchline=live", rc.display()))
+        .unwrap_or(p);
+      found.add_game("riot", "league_of_legends", "League of Legends", launch);
     }
     if let Some(p) = first_existing(&[base.join(r"VALORANT\live\VALORANT.exe")]) {
-      found.add_game("riot", "valorant", "VALORANT", p);
+      let launch = riot_client_for_target(program_data, drives, Some(Path::new(&p)))
+        .or_else(|| client.map(Path::to_path_buf))
+        .map(|rc| format!("\"{}\" --launch-product=valorant --launch-patchline=live", rc.display()))
+        .unwrap_or(p);
+      found.add_game("riot", "valorant", "VALORANT", launch);
     }
-    if let Some(p) = first_existing(&[
-      base.join(r"2XKO\Live\Lion\Binaries\Win64\Lion-Win64-Shipping.exe"),
-      base.join(r"2XKO\Live\2XKO.exe"),
-    ]) {
-      found.add_game("riot", "2xko", "2XKO", p);
+    let lion_exe = base.join(r"2XKO\Live\Lion\Binaries\Win64\Lion-Win64-Shipping.exe");
+    let twox_exe = base.join(r"2XKO\Live\2XKO.exe");
+    if let Some(p) = first_existing(&[lion_exe.clone(), twox_exe]) {
+      let prod_id = if lion_exe.is_file() || program_data.join(r"Riot Games\Metadata\lion.live").is_dir() { "lion" } else { "2xko" };
+      let launch = riot_client_for_target(program_data, drives, Some(Path::new(&p)))
+        .or_else(|| client.map(Path::to_path_buf))
+        .map(|rc| format!("\"{}\" --launch-product={} --launch-patchline=live", rc.display(), prod_id))
+        .unwrap_or(p);
+      found.add_game("riot", prod_id, "2XKO", launch);
     }
   }
 }
@@ -1168,6 +1400,12 @@ fn scan_game_folders(found: &mut Found, drives: &[String], x86: &Path) {
       let base_name = if !clean_name.is_empty() { clean_name } else { raw_name.clone() };
       if is_non_game_name(&base_name) || found.names.contains(&compact(&base_name)) { continue; }
       if let Some(exe) = pick_game_exe(&dir, &base_name) {
+        if let Some((riot_title, riot_cmd)) = upgrade_scanned_riot_exe(&exe) {
+          if !riot_title.is_empty() && !found.names.contains(&compact(&riot_title)) {
+            found.add_game("dir", &dir.to_string_lossy(), &riot_title, riot_cmd);
+          }
+          continue;
+        }
         let final_name = if is_generic_bad_clue(&base_name) || base_name.chars().count() <= 3 {
           let (pe_prod, pe_desc) = read_pe_version_strings(&exe);
           pe_prod.or(pe_desc).unwrap_or(base_name)
@@ -1306,6 +1544,12 @@ fn scan_all_drives_for_games(found: &mut Found, drives: &[String], profile: &Pat
           let base_name = gog_title.unwrap_or_else(|| if !clean_dir.is_empty() { clean_dir } else { dname.to_string() });
           if !is_non_game_name(&base_name) && !found.names.contains(&compact(&base_name)) {
             if let Some(exe) = pick_game_exe(&dir, &base_name) {
+              if let Some((riot_title, riot_cmd)) = upgrade_scanned_riot_exe(&exe) {
+                if !riot_title.is_empty() && !found.names.contains(&compact(&riot_title)) {
+                  found.add_game("drive", &dir.to_string_lossy(), &riot_title, riot_cmd);
+                }
+                continue;
+              }
               let final_name = if is_generic_bad_clue(&base_name) || base_name.chars().count() <= 3 {
                 let (pe_prod, pe_desc) = read_pe_version_strings(&exe);
                 pe_prod.or(pe_desc).unwrap_or(base_name)
@@ -1576,5 +1820,65 @@ mod tests {
     assert!(!is_non_game_name("Hades"));
     assert!(spawn_target_sync(r"\\server\share\game.exe").is_err());
     assert!(spawn_target_sync("").is_err());
+  }
+
+  #[test]
+  fn riot_product_args_and_direct_exes_redirect_to_riot_client() {
+    assert_eq!(
+      extract_riot_launch_product("--launch-product=league_of_legends --launch-patchline=live"),
+      Some("league_of_legends".to_string())
+    );
+    assert_eq!(
+      infer_riot_product_from_exe_path(Path::new(r"D:\Games\League of Legends\LeagueClient.exe")),
+      Some(("league_of_legends".to_string(), "live".to_string()))
+    );
+    assert_eq!(
+      infer_riot_product_from_exe_path(Path::new(r"D:\Games\League of Legends (PBE)\LeagueClient.exe")),
+      Some(("league_of_legends".to_string(), "pbe".to_string()))
+    );
+    assert_eq!(
+      infer_riot_product_from_exe_path(Path::new(r"D:\Games\Teamfight Tactics\Live\LeagueClient.exe")),
+      Some(("teamfighttactics".to_string(), "live".to_string()))
+    );
+    assert_eq!(
+      infer_riot_product_from_exe_path(Path::new(r"C:\Riot Games\VALORANT\live\VALORANT.exe")),
+      Some(("valorant".to_string(), "live".to_string()))
+    );
+    assert_eq!(
+      infer_riot_product_from_exe_path(Path::new(r"D:\Games\LoR\live\Game\LoR.exe")),
+      Some(("bacon".to_string(), "live".to_string()))
+    );
+    assert_eq!(
+      infer_riot_product_from_exe_path(Path::new(r"C:\Riot Games\2XKO\Live\Lion\Binaries\Win64\Lion-Win64-Shipping.exe")),
+      Some(("lion".to_string(), "live".to_string()))
+    );
+    assert_eq!(
+      infer_riot_product_from_exe_path(Path::new(r"D:\Games\ELDEN RING\Game\eldenring.exe")),
+      None
+    );
+
+    let sample_json = r#"{
+      "associated_client": {
+        "D:/Games/League of Legends/": "D:/Games/000000000000/RiotClientServices.exe"
+      },
+      "rc_default": "C:/Riot Games/Riot Client/RiotClientServices.exe"
+    }"#;
+    let cands = parse_riot_client_installs_candidates(
+      sample_json,
+      Some(Path::new(r"D:\Games\League of Legends\LeagueClient.exe")),
+    );
+    assert_eq!(cands[0], PathBuf::from(r"D:\Games\000000000000\RiotClientServices.exe"));
+    assert_eq!(
+      parse_riot_install_path_from_yaml("product_install_full_path: \"D:/Games/League of Legends\"\n"),
+      Some(PathBuf::from(r"D:\Games\League of Legends"))
+    );
+    assert!(path_is_within(
+      &norm_win_path_key(r"D:\Games\League of Legends\LeagueClient.exe"),
+      &norm_win_path_key("D:/Games/League of Legends/")
+    ));
+    assert!(!path_is_within(
+      &norm_win_path_key(r"D:\Games\League of Legends (PBE)\LeagueClient.exe"),
+      &norm_win_path_key("D:/Games/League of Legends/")
+    ));
   }
 }
