@@ -327,8 +327,8 @@ window.toggleMiniWindow = async function () {
     const hk = getHotkeys();
     const eng = document.getElementById("engine-txt");
     if (eng) {
-      eng.textContent = (window.isRustEngine() ? "ZM Core v3.6.3 \\u00b7 " : "") +
-        "Alt+1..8 Tabs \\u00b7 " + hk.sidePanel + " Side Panel \\u00b7 " + hk.main + " Show/Hide";
+      eng.textContent = (window.isRustEngine() ? "ZM Core v3.7.0 \u00b7 " : "") +
+        "Alt+1..8 Tabs \u00b7 " + hk.sidePanel + " Side Panel \u00b7 " + hk.main + " Show/Hide";
     }
     const miniBtn = document.getElementById("btn-mini-win");
     if (miniBtn) miniBtn.title = "Side Panel Mode (" + hk.sidePanel + ")";

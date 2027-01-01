@@ -395,4 +395,4 @@ $color = 'Green'; if ($fail) { $color = 'Red' } elseif ($warn) { $color = 'Yello
 Write-Host "`n$sum" -ForegroundColor $color
 Write-Host 'Saved in tools\test_report.txt'
 exit $fail
-Write-Host '[INFO] v3.6.3 test script checks Alt+Shift+P Side Panel hotkey.';
+Write-Host '[INFO] v3.7.0 test script checks Alt+Shift+P Side Panel hotkey.';

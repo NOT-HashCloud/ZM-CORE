@@ -1,6 +1,14 @@
-ZM CORE 3.6.3 - WHAT'S NEW
+ZM CORE 3.7.0 - WHAT'S NEW
 
 Your games, clips, themes and settings are kept.
+
+NEW IN 3.7.0
+- Keyboard Shortcuts: click-to-record shortcut changer in Customize > App Icon & System and HUD Studio (Window, Side Panel, HUD, Clip, and Quick Jump).
+- Side Panel: works globally with Alt+Shift+P (even inside Websites or games) with cleaner narrow toolbars and grids.
+- Websites: "Bring It Back Here" / Dock moves a floating website back inside ZM Core without reloading, Ad Shield updates live on open and floated tabs, sleeping tabs resume cleanly, and broken browser popups are blocked.
+- Riot Games: League of Legends, TFT, VALORANT, Legends of Runeterra, and 2XKO launch cleanly through Riot Client without Windows permission errors.
+- Backups & Security: Full Backup now includes playtime, Guide AI chats/notes, website settings, and custom shortcuts; external websites are locked away from app commands.
+- HUD & Hardware: NV Stats includes CPU temp, HUD Ping works even with Auto-Clip off, Guide AI pauses failing models for 10 minutes and supports safe turn undo, and Lenovo/installer sensor updates are cleaner.
 
 NEW IN 3.6.3
 - Guide AI: "What is next?" uses your saved progress, and Guide AI no longer guesses chapters.
